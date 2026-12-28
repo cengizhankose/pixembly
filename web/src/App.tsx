@@ -64,6 +64,20 @@ export function App() {
 
   useEffect(() => (canvas.current ? session.attach(canvas.current) : undefined), []);
 
+  // A pointer click leaves no focus on the button, so Space pauses instead of pressing it again.
+  // Keyboard activation (detail 0) keeps focus where the player put it.
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (e.detail === 0 || !(e.target instanceof Element)) return;
+      const button = e.target.closest('button');
+      const active = document.activeElement;
+      // A closed panel hands focus back to its opener; that counts as the same click.
+      if (button && active instanceof HTMLButtonElement && (active === button || !button.isConnected)) active.blur();
+    };
+    window.addEventListener('click', onClick);
+    return () => window.removeEventListener('click', onClick);
+  }, []);
+
   // The factory's own key handler only listens in game; the title still needs Esc to close its dialogs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

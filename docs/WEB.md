@@ -37,7 +37,7 @@ export class Renderer {
 }
 export function itemIcon(shape: number, colors: readonly [number, number, number]): string;  // cached data URL, 14x14
 export function kindIcon(kind: Kind): string;                                               // cached data URL, 16x16
-export function mountTitle(canvas: HTMLCanvasElement, opts: { reducedMotion: boolean }): () => void; // returns dispose
+export function mountTitle(canvas: HTMLCanvasElement, opts: { reducedMotion: boolean; area?: HTMLElement }): () => void; // fits the logo into `area`; returns dispose
 ```
 
 ## `web/src/audio/`

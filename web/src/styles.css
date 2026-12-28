@@ -567,8 +567,9 @@ legend {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
-  padding: 24px 16px max(24px, env(safe-area-inset-bottom));
+  justify-content: flex-start;
+  gap: 12px;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
   background-color: var(--bg);
   background-image:
     linear-gradient(var(--navy-0) 2px, transparent 2px),
@@ -588,7 +589,15 @@ legend {
   gap: 10px;
   width: min(340px, 100%);
   padding: 18px 18px 16px;
-  margin-bottom: 6vh;
+  flex: none;
+  margin-bottom: 4vh;
+}
+/* The logo is drawn into this box (on the full-screen canvas behind), so the menu never covers it. */
+.title-logo {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 96px;
 }
 .title-menu .btn {
   width: 100%;
@@ -603,6 +612,12 @@ legend {
 .title-foot {
   position: relative;
   font-size: 12px;
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .title-foot {
+    display: block;
+  }
 }
 
 /* ── Top bar ───────────────────────────────────────────────────────── */

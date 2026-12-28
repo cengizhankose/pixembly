@@ -525,7 +525,11 @@ function paint(p: Pixels, bg: Pixels, t: number): void {
   drawArm(p, t, yOff);
 }
 
-export function mountTitle(canvas: HTMLCanvasElement, opts: { reducedMotion: boolean }): () => void {
+/**
+ * `area`: the element whose box the logo fits into (the canvas itself when absent); the navy grid still
+ * fills the whole canvas, so the page can lay a menu over the canvas without covering the logo.
+ */
+export function mountTitle(canvas: HTMLCanvasElement, opts: { reducedMotion: boolean; area?: HTMLElement }): () => void {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('mountTitle: 2D canvas context unavailable');
 
@@ -583,9 +587,17 @@ export function mountTitle(canvas: HTMLCanvasElement, opts: { reducedMotion: boo
     const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
-    scale = Math.max(1, Math.floor(Math.min(w / W, h / H)));
-    ox = Math.floor((w - W * scale) / 2);
-    oy = Math.floor((h - H * scale) / 2);
+    const c = canvas.getBoundingClientRect();
+    const a = (opts.area ?? canvas).getBoundingClientRect();
+    const ax = (a.left - c.left) * dpr;
+    const ay = (a.top - c.top) * dpr;
+    const aw = Math.max(1, a.width * dpr);
+    const ah = Math.max(1, a.height * dpr);
+    // Fill about 90% of the width; big screens keep whole device pixels, small ones may use half steps.
+    const fit = Math.min((aw * 0.9) / W, ah / H);
+    scale = fit >= 4 ? Math.floor(fit) : Math.max(0.5, Math.floor(fit * 2) / 2);
+    ox = Math.floor(ax + (aw - W * scale) / 2);
+    oy = Math.floor(ay + (ah - H * scale) / 2);
     paintBackdrop();
     draw(opts.reducedMotion ? STATIC_T : clock);
   };
@@ -606,6 +618,7 @@ export function mountTitle(canvas: HTMLCanvasElement, opts: { reducedMotion: boo
   observer.observe(canvas);
   resize();
 
+  if (opts.area) observer.observe(opts.area);
   if (opts.reducedMotion) {
     return () => {
       observer.disconnect();

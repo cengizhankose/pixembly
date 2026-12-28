@@ -5,6 +5,7 @@ import { useGame } from '../game/store';
 
 export function Title() {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const logoArea = useRef<HTMLDivElement>(null);
   const reduced = useGame((s) => s.settings.reducedMotion);
   const core = useGame((s) => s.core);
   const coreError = useGame((s) => s.coreError);
@@ -12,9 +13,9 @@ export function Title() {
   const saveError = useGame((s) => s.saveError);
 
   useEffect(() => {
-    if (!canvas.current) return;
+    if (!canvas.current || !logoArea.current) return;
     try {
-      return mountTitle(canvas.current, { reducedMotion: reduced });
+      return mountTitle(canvas.current, { reducedMotion: reduced, area: logoArea.current });
     } catch {
       // The menu works without the animated logo.
       return undefined;
@@ -25,9 +26,11 @@ export function Title() {
   return (
     <main className="title" aria-labelledby="title-heading">
       <canvas ref={canvas} className="title-canvas" aria-hidden="true" />
-      <h1 id="title-heading" className="sr-only">
-        Pixembly
-      </h1>
+      <div ref={logoArea} className="title-logo">
+        <h1 id="title-heading" className="sr-only">
+          Pixembly
+        </h1>
+      </div>
       <div className="title-menu panel">
         {hasSave && (
           <button type="button" className="btn orange big" disabled={!ready} onClick={() => void session.continueGame()}>

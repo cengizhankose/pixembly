@@ -1,6 +1,6 @@
 /**
  * The bot in front of the real screen: every build, patent and menu goes through mouse and keyboard
- * events in Chrome. Runs on logan only. Reads the game through `window.__pixembly` (needs `?test`).
+ * events in Chrome. Reads the game through `window.__pixembly` (needs `?test`).
  *
  *   bun screen-run.ts <url> <folder for pictures> [last charter to play, default 9]
  */

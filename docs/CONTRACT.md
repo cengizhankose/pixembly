@@ -1,6 +1,6 @@
 # Pixembly technical contract
 
-Game rules: `docs/OYUN.md`. This file fixes the seams between modules. Change it before changing a seam.
+Game rules: `docs/GAME.md` (Turkish: `docs/OYUN.md`). This file fixes the seams between modules. Change it before changing a seam.
 
 ## Shape
 
@@ -151,5 +151,5 @@ there, -7 not allowed, -8 already done, -9 missing item, -10 bad argument.
 
 ## Checks
 
-`tools/build.sh` compiles Wasm; `blood test` in `core/`; `bun test` in `web/`. Screen testing runs on
-logan only (`chrome-agent`, port 9335), never on sinos.
+`tools/build.sh` compiles Wasm; `blood test` in `core/`; `bun test` in `web/`. Screen tests:
+`tools/playtest/`.

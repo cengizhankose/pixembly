@@ -1,28 +1,12 @@
 # Pixembly: Oyun Tasarımı
 
-_2026-12-28. Kaynaklar: 5-8 Ekim 2026 Pixembly konuşması, M1 `vision.md`, logo görseli._
+English: [GAME.md](GAME.md)
 
 ## Tek cümle
 
 Sanayi Devrimi'nde fabrika kuruyorsun. Hammaddeyi makinelerden geçirip sonsuz yeni ürün icat
 ediyor, ilk üreten sen olursan patentini alıyor, rakip sanayicileri geçip 1851 Büyük Sergisi'ni
 kazanıyorsun.
-
-## Senin söylediklerin → oyundaki karşılığı
-
-| İstek (Ekim konuşması) | Karşılık |
-|---|---|
-| Sanayi devriminde fabrika kurma | Izgara üstünde maden, konveyör, makine, depo. 8 bölüm ("Charter"). |
-| Infinite Craft gibi sonsuz, ama üretim hattından geçirerek | Tarif = girdi(ler) + makine. Her makine her ürünü kabul eder. Elle yazılmış tarif yoksa Blood'daki icat motoru deterministik olarak yeni ürün üretir: isim, şekil, 3 renk, değer. |
-| İlk defa biz üretirsek oyun patent için pinglesin | "New invention!" bildirimi. Rakipler de aynı patentin peşinde. |
-| Herkesin kendi fabrikası (seçenek C, hibrit) | Tek oyunculu tam oyun + isteğe bağlı çevrimiçi kayıt sunucusu. |
-| FarmVille gibi ziyaret | Başkasının fabrikası salt okunur açılır ve canlı çalışır. |
-| Patent, icat, makine satma; oyuncular arası ekonomi | Çevrimiçi pazar: patent lisansı, ürün ve makine ilanları. |
-| Konveyör dönüşleri, alt bar şişmesin | Otomatik köşe. 8 slotluk bar, aynı slota tekrar basınca parça değişir. |
-| Köprü / yeraltı konveyörü (açık kalmıştı) | Var: Tunnel, konveyör slotunda. |
-| İcat edilen ürün makineye dönüşsün mü? (açık kalmıştı) | Evet: Steam Engine ürününden Steam Drive binası kurulur. |
-| Logo estetiği | Koyu lacivert ızgara, mavi/turuncu, gri metal, perçin, 16-bit. Bütün görseller kodla çizilir. |
-| "Uzun soru cevap istemiyorum, ekleye ekleye gidelim" | Kararları ben aldım, hepsi değiştirilebilir. |
 
 ## Oyun akışı
 
@@ -74,4 +58,4 @@ Teslim = Depot'ya giren ürün. Sayaç yalnızca o charter aktifken işler.
 ## Çevrimiçi (isteğe bağlı)
 
 Sunucu kapalıyken oyunun tamamı oynanır. Sunucu varsa: dünyada ilk patent kaydı, fabrika ziyareti,
-lisans / ürün / makine pazarı. Yayına almak ayrı onay ister.
+lisans / ürün / makine pazarı.

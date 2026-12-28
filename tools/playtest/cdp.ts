@@ -1,6 +1,7 @@
 /**
  * Drives one tab of an already running Chrome over the DevTools protocol, with real input events.
- * Runs on logan only (chrome-agent, port 9335). Never point it at a browser someone is using.
+ * Start Chrome with --remote-debugging-port=9335 and a separate profile, or set CDP to another endpoint.
+ * Never point it at a browser someone is using.
  */
 const ENDPOINT = process.env.CDP ?? 'http://127.0.0.1:9335';
 

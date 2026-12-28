@@ -10,7 +10,7 @@ const RECIPES_KEY = 'pixembly.charterRecipes';
 /** Deep enough for the steam engine's chain; deeper than this the player has made the parts already. */
 const MAX_DEPTH = 4;
 
-/** The player's last choice, or null to follow the default (open through charter 2, folded after). */
+/** The player's last choice, or null for the default: open, or nobody would know how to make the goods. */
 function savedRecipes(): boolean | null {
   try {
     const v = localStorage.getItem(RECIPES_KEY);
@@ -98,7 +98,7 @@ export function CharterCard() {
   const [chosen, setChosen] = useState(savedRecipes);
   if (!open || !charter || charterN === 0) return null;
   const endless = charterN > 8;
-  const recipes = chosen ?? charterN <= 2;
+  const recipes = chosen ?? true;
   const toggle = () => {
     setChosen(!recipes);
     try {

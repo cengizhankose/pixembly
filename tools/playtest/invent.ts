@@ -31,17 +31,18 @@ const site = (raw: number) => t.eval<{ x: number; y: number } | null>(`(() => {
   return null;
 })()`);
 const built: string[] = [];
-for (const [raw, machine] of [[6, Kind.press], [7, Kind.lathe], [2, Kind.press], [5, Kind.press], [4, Kind.press]] as const) {
+for (const [raw, first, second] of [[7, Kind.lathe, Kind.loom], [1, Kind.press, Kind.press], [3, Kind.lathe, Kind.lathe]] as const) {
   const p = await site(raw);
   if (!p) continue;
-  const ok = await t.eval<boolean>(`(() => { const c = ${S}.core(); return [[6, 0], [${machine}, 1], [13, 2]].every(([k, d]) => c.command(1, k, ${p.x} + d, ${p.y}, 1) > 0); })()`);
-  built.push(`${raw}:${machine}:${ok}`);
+  const ok = await t.eval<boolean>(`(() => { const c = ${S}.core(); return [[6, 0], [${first}, 1], [${second}, 2], [13, 3]].every(([k, d]) => c.command(1, k, ${p.x} + d, ${p.y}, 1) > 0); })()`);
+  built.push(`${raw}:${first}+${second}:${ok}`);
   if (built.length === 1) await t.eval(`(() => { const cam = ${S}.renderer.camera; cam.x = ${p.x} + 2; cam.y = ${p.y} + 1; cam.clamp(); })()`);
 }
 await t.until(`${S}.core().query(22).length > ${known}`, 20_000);
 await Bun.sleep(700);
 await t.shot(`${out}/1-card.png`);
-await Bun.sleep(6000);
+await t.until(`${S}.core().query(22).some((i) => !${S}.core().query(20, i).curated)`, 20_000);
+await Bun.sleep(4000);
 await t.shot(`${out}/2-stack.png`);
 const made = await t.eval<{ i: number; name: string; curated: boolean; owner: number; price: number }[]>(`${S}.core().query(22).slice(0, ${S}.core().query(22).length - ${known}).map((i) => ${S}.core().query(20, i))`);
 check('machines invent things', made.length >= 2, made.map((m) => `${m.name}${m.curated ? '' : ' (invented)'}`));

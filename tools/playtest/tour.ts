@@ -117,7 +117,9 @@ await t.eval(`[...document.querySelectorAll('button')].find((b) => /continue/i.t
 await t.clickOn('[data-tour-continue]');
 await t.until(`${G}.screen === 'game' && ${G}.hud`);
 check('the factory is back after a reload', (await t.eval(`Math.round(${S}.core().hud().patents)`)) === money);
-check('no page errors on desktop', t.problems.length === 0, t.problems.join(' | '));
+// The registry is optional and not running here.
+const problems = t.problems.filter((p) => !p.includes('/health'));
+check('no page errors on desktop', problems.length === 0, problems.join(' | '));
 await t.close();
 
 for (const [w, h, name, mobile] of [[1024, 640, 'small', false], [390, 844, 'phone', true]] as const) {

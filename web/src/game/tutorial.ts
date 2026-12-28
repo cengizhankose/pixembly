@@ -15,6 +15,8 @@ export interface TutorialStep {
   event: number;
   kind?: KindT;
   count: number;
+  /** Index of the charter goal the step serves: once that goal is met the step is passed over. */
+  goal?: number;
 }
 
 export const TUTORIAL: readonly TutorialStep[] = [
@@ -102,6 +104,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     event: Ev.built,
     kind: Kind.press,
     count: 1,
+    goal: 0,
   },
   {
     id: 'lathe',
@@ -113,16 +116,18 @@ export const TUTORIAL: readonly TutorialStep[] = [
     event: Ev.built,
     kind: Kind.lathe,
     count: 1,
+    goal: 1,
   },
   {
     id: 'patent2',
     charter: 2,
-    title: 'Another patent',
-    text: 'File one more patent. The Patent Office (P) lists everything you can claim.',
+    title: 'Secure a patent',
+    text: 'The charter wants a patent to your name. The Patent Office (P) lists everything you can claim.',
     slot: null,
     hint: 'patent',
     event: Ev.patented,
-    count: 2,
+    count: 1,
+    goal: 2,
   },
   {
     id: 'charter2',
@@ -144,10 +149,15 @@ export interface TutorialState {
 
 const keyOf = (event: number, kind?: number) => (kind === undefined ? String(event) : `${event}:${kind}`);
 
-/** Event-driven tutorial. Steps can be done out of order: totals are kept from the start. */
+/**
+ * Event-driven tutorial. Steps can be done out of order: totals are kept from the start, and a step
+ * whose charter goal is already met (fed in by `goals`) is passed over.
+ */
 export class Tutorial {
   step = 0;
   private counts: Record<string, number> = {};
+  /** Which goals of `charter` are met; not saved, the session feeds it from the core. */
+  private met: { charter: number; goals: boolean[] } = { charter: 0, goals: [] };
 
   constructor(state?: TutorialState) {
     if (state) {
@@ -178,6 +188,12 @@ export class Tutorial {
     return this.advance();
   }
 
+  /** The active charter's goals, met or not, in charter order. Returns true when the current step changed. */
+  goals(charter: number, met: boolean[]): boolean {
+    this.met = { charter, goals: met };
+    return this.advance();
+  }
+
   skip(): void {
     this.step = TUTORIAL.length;
   }
@@ -199,7 +215,8 @@ export class Tutorial {
   private advance(): boolean {
     const before = this.step;
     for (let s = this.current; s; s = this.current) {
-      if ((this.counts[keyOf(s.event, s.kind)] ?? 0) < s.count) break;
+      const goalMet = s.goal !== undefined && this.met.charter === s.charter && this.met.goals[s.goal] === true;
+      if (!goalMet && (this.counts[keyOf(s.event, s.kind)] ?? 0) < s.count) break;
       this.step++;
     }
     return this.step !== before;

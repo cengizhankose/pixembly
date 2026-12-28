@@ -58,6 +58,8 @@ export interface BuildingInfo {
   filter: number;
   boosted: boolean;
   fuel: number;
+  /** Assembler and vat: holds one kind and needs a different second one. */
+  waiting?: true;
 }
 
 export interface KindInfo {
@@ -109,6 +111,8 @@ export interface Exhibition {
   exhibits: number[];
   score: number;
   rival_scores: number[];
+  /** Jury points per exhibit, in the order of `exhibits`. */
+  points?: number[];
   ready: boolean;
   won: boolean;
   /** Ticks until the jury can be called again after a loss. */

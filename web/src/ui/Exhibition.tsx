@@ -29,6 +29,16 @@ export function ExhibitionPanel() {
     ...ex.rival_scores.map((score, i) => ({ name: rivals[i]?.firm ?? `Rival ${i + 1}`, score, you: false, id: rivals[i]?.id ?? i, color: rivals[i]?.color ?? 0x7a8698 })),
   ].sort((a, b) => b.score - a.score);
   const top = Math.max(1, ...rows.map((r) => r.score));
+  const points = ex.points;
+  const lost = !ex.won && ex.retry_in > 0;
+  // After a lost call, the stand with the fewest points is the one to swap.
+  let weakest = -1;
+  if (lost && points) {
+    for (let s = 0; s < ex.exhibits.length; s++) {
+      if (points[s] !== undefined && (weakest < 0 || points[s]! < points[weakest]!)) weakest = s;
+    }
+  }
+  const weakestName = weakest < 0 ? null : (session.item(ex.exhibits[weakest]!)?.name ?? 'that exhibit');
 
   return (
     <Drawer title="Great Exhibition" glyph="trophy">
@@ -38,11 +48,12 @@ export function ExhibitionPanel() {
           const i = ex.exhibits[slot];
           const info = i === undefined ? null : session.item(i);
           return (
-            <li key={slot} className={`exhibit${info ? '' : ' empty-slot'}`}>
+            <li key={slot} className={`exhibit${info ? '' : ' empty-slot'}${slot === weakest ? ' weakest' : ''}`}>
               {info ? (
                 <>
                   <ItemIcon item={info} size={40} />
                   <span className="small">{info.name}</span>
+                  {points?.[slot] !== undefined && <span className="exhibit-points num">{short(points[slot]!)} pts</span>}
                   <button type="button" className="link-btn" onClick={() => session.withdrawExhibit(slot)} aria-label={`Withdraw ${info.name} from the hall`}>
                     Withdraw
                   </button>
@@ -78,7 +89,11 @@ export function ExhibitionPanel() {
           </button>
           <p className="muted small">
             {ex.retry_in > 0
-              ? `The jury returns in ${duration(ex.retry_in)}. Swap in finer exhibits meanwhile.`
+              ? `The jury returns in ${duration(ex.retry_in)}. ${
+                  weakestName
+                    ? `Weakest: stand ${weakest + 1}, ${weakestName} (${short(points![weakest]!)} pts). Swap it for finer work.`
+                    : 'Swap in finer exhibits meanwhile.'
+                }`
               : ex.ready
               ? ex.score > best
                 ? 'Your hall leads. The jury is ready when you are.'

@@ -149,6 +149,7 @@ export class Session implements OnlineHost {
     this.tutorial = new Tutorial(meta?.tutorial);
     const hud = core.hud();
     if (!meta) this.tutorial.syncCharter(hud.charter);
+    this.syncTutorialGoals();
     this.hadInvention = hud.inventions > 0;
     if (meta?.camera && this.renderer) Object.assign(this.renderer.camera, meta.camera);
     this.renderer?.camera.clamp();
@@ -174,6 +175,8 @@ export class Session implements OnlineHost {
       canUndo: false,
       slotMemory: meta?.slotMemory ?? store.getState().slotMemory,
       tutorial: this.tutorial.current,
+      // Endless mode has no goals to show: the card starts folded there.
+      charterOpen: hud.charter <= 8,
     });
     if (fresh) {
       this.telegram(
@@ -289,6 +292,8 @@ export class Session implements OnlineHost {
       ...(kindsChanged || slow ? { kinds: core.query(Query.kinds) } : {}),
     });
     if (kindsChanged && this.input) this.input.refresh();
+    // Deliveries change goals without a tutorial event: once a second is enough to pass a met step.
+    if (slow && this.syncTutorialGoals()) this.tutorialAdvanced();
   }
 
   private ambience(now: number): void {
@@ -357,9 +362,10 @@ export class Session implements OnlineHost {
   private handle(events: GameEvent[]): void {
     if (this.guest) return;
     const r = this.renderer;
+    let advanced = false;
     for (const ev of events) {
       const [type, a, b, c] = ev;
-      if (this.tutorial.feed(ev)) this.tutorialAdvanced();
+      if (this.tutorial.feed(ev)) advanced = true;
       switch (type) {
         case Ev.built:
           r?.effect('build', b, c);
@@ -416,6 +422,7 @@ export class Session implements OnlineHost {
               ? 'The Great Exhibition is yours. The works run on as long as you like. STOP.'
               : `${CHARTER_TITLES[a - 1] ?? 'Charter'} is done.${names ? ` Unlocked: ${names}.` : ''} The next charter awaits. STOP.`,
           );
+          if (a >= 8) store.setState({ charterOpen: false });
           this.saveSoon = true;
           break;
         }
@@ -458,6 +465,19 @@ export class Session implements OnlineHost {
           break;
       }
     }
+    // Goals are read after the frame's events so a step already met (a patent filed in charter 1) never shows.
+    if (advanced) {
+      this.syncTutorialGoals();
+      this.tutorialAdvanced();
+    }
+  }
+
+  /** Feeds the active charter's goals to the tutorial; true when its step changed. */
+  private syncTutorialGoals(): boolean {
+    const core = this.own;
+    if (!core || this.guest || this.tutorial.done) return false;
+    const charter = core.query(Query.charter);
+    return this.tutorial.goals(charter.n, charter.goals.map((g) => g.have >= g.need));
   }
 
   private tutorialAdvanced(): void {

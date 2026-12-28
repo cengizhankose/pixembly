@@ -26,8 +26,13 @@ function statusLine(b: BuildingInfo): { label: string; tone: string; why: string
   }
   let why: string | null = null;
   if (TWO_INPUTS.includes(b.kind)) {
-    const kinds = b.buffer.filter((x) => x.n > 0).length;
-    why = kinds === 1 ? 'Has one input; it needs a second, different one.' : 'Waiting for two different inputs from the back or sides.';
+    if (b.waiting) {
+      const held = b.buffer.find((x) => x.n > 0);
+      const name = (held && session.item(held.item)?.name) ?? 'one input';
+      why = `Holds ${name} and needs a different second input. Feeding ${name} from every side also works (${name} + ${name}).`;
+    } else {
+      why = 'Waiting for two inputs from the back or sides: two different things, or the same thing from every side.';
+    }
   } else if (MACHINES.includes(b.kind)) {
     why = 'Waiting for input. Bring a belt into its back or sides.';
   } else if (b.kind === Kind.extractor) {

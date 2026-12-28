@@ -1,6 +1,24 @@
 /* Pixembly interface. Colours come from the logo: navy grid, logo blue and orange, riveted grey metal,
    chunky dark outlines. Raw colour values live only in :root. */
 
+/* Pixelify's 5 reads as an S, so digits and the marks around numbers come from Jersey 10, scaled to
+   Pixelify's digit height (631 / 1000 em against 750 / 1400 em). "Pixembly Num" adds the x of "4x" for
+   number-only text; headings keep Pixelify's own x. */
+@font-face {
+  font-family: 'Pixembly Digits';
+  font-display: swap;
+  src: url('../node_modules/@fontsource/jersey-10/files/jersey-10-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+0025, U+002B-002F, U+0030-003A;
+  size-adjust: 120%;
+}
+@font-face {
+  font-family: 'Pixembly Num';
+  font-display: swap;
+  src: url('../node_modules/@fontsource/jersey-10/files/jersey-10-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+0025, U+002B-002F, U+0030-003A, U+0078;
+  size-adjust: 120%;
+}
+
 :root {
   --navy-0: #0e0f16;
   --navy-1: #14151f;
@@ -35,7 +53,8 @@
   --outline: var(--navy-0);
   --focus: var(--gold);
 
-  --font-pixel: 'Pixelify Sans', ui-monospace, monospace;
+  --font-pixel: 'Pixembly Digits', 'Pixelify Sans', ui-monospace, monospace;
+  --font-num: 'Pixembly Num', 'Pixelify Sans', ui-monospace, monospace;
   --font-body: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
   --gap: 8px;
   --edge: 10px;
@@ -97,7 +116,7 @@ p {
 }
 
 .num {
-  font-family: var(--font-pixel);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
 }
 .muted {
@@ -134,6 +153,10 @@ p {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
+/* Panels take focus on open so Tab and Esc work from there; only the controls inside show a ring. */
+[tabindex='-1']:focus-visible {
+  outline: none;
+}
 
 /* ── Canvas and HUD layers ─────────────────────────────────────────── */
 
@@ -149,8 +172,9 @@ p {
 .game-canvas.hidden {
   visibility: hidden;
 }
+/* The canvas takes focus so keys reach the game; the controls show focus, the floor does not. */
 .game-canvas:focus-visible {
-  outline-offset: -3px;
+  outline: none;
 }
 
 .hud {
@@ -622,6 +646,8 @@ legend {
 
 /* ── Top bar ───────────────────────────────────────────────────────── */
 
+/* The bar is a size container: labels fold into icons (with tooltips) by the bar's own width, the panel
+   buttons never shrink, and the charter and money stats give way first so Menu always stays on screen. */
 .topbar {
   position: absolute;
   top: var(--edge);
@@ -632,6 +658,16 @@ legend {
   align-items: center;
   gap: 16px;
   padding: 6px 14px;
+  container-name: topbar;
+  container-type: inline-size;
+}
+.topbar > * {
+  flex: none;
+}
+.topbar .money-stat {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 .stat {
   display: inline-flex;
@@ -676,7 +712,8 @@ legend {
   flex-direction: column;
   align-items: stretch;
   gap: 3px;
-  width: 190px;
+  flex: 0 1 190px;
+  min-width: 72px;
   text-align: left;
 }
 .charter-name {
@@ -710,6 +747,7 @@ legend {
 }
 .nav {
   margin-left: auto;
+  flex: none;
   display: flex;
   gap: 4px;
 }
@@ -913,10 +951,14 @@ legend {
   gap: 6px;
   max-width: calc(100% - 2 * var(--edge));
   pointer-events: none;
+  --flyout-h: 52px;
 }
-.toolbar-wrap > * {
+.toolbar,
+.tool-hint button,
+.flyout > * {
   pointer-events: auto;
 }
+/* The hint strip and the variant row only take clicks on their own buttons; the floor around them stays live. */
 .tool-hint {
   display: flex;
   align-items: center;
@@ -928,6 +970,20 @@ legend {
   font-size: 13px;
   white-space: nowrap;
 }
+.has-flyout .tool-hint {
+  margin-bottom: calc(var(--flyout-h) - 3px);
+}
+.touch-hint {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .key-hint {
+    display: none;
+  }
+  .touch-hint {
+    display: inline;
+  }
+}
 .toolbar {
   display: flex;
   gap: 6px;
@@ -936,8 +992,7 @@ legend {
   overflow-x: auto;
   scrollbar-width: thin;
 }
-.tool,
-.variant {
+.tool {
   position: relative;
   flex: none;
   display: flex;
@@ -964,8 +1019,7 @@ legend {
 .variant.locked img {
   filter: grayscale(1) brightness(0.6);
 }
-.tool.locked .tool-name,
-.variant.locked .tool-name {
+.tool.locked .tool-name {
   color: var(--text-dim);
 }
 .tool.guide {
@@ -1047,20 +1101,62 @@ legend {
   font-size: 12px;
   line-height: 14px;
 }
+/* Variants: one slim row on the toolbar's top edge over its slot (placed by Toolbar.tsx), never taller
+   than --flyout-h and never wider than the toolbar. */
 .flyout {
+  position: absolute;
   display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 8px;
+  height: var(--flyout-h);
+  max-width: 100%;
+  padding: 3px;
+  background: var(--surface);
+  border: 3px solid var(--outline);
+  box-shadow: 0 -3px 0 rgb(0 0 0 / 0.25);
   animation: pop 140ms ease-out both;
 }
-.flyout-row {
+.variant {
+  position: relative;
+  flex: none;
   display: flex;
+  align-items: center;
   gap: 6px;
+  height: 40px;
+  padding: 2px;
+  background: var(--surface-sunk);
+  border: 2px solid var(--outline);
+  cursor: pointer;
 }
-.flyout-hint {
-  font-size: 12px;
+.variant.active {
+  padding-right: 8px;
+}
+.variant.locked {
+  cursor: not-allowed;
+}
+.variant.locked img {
+  opacity: 0.55;
+}
+.variant-lock {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  background: var(--navy-0);
+  color: var(--text-dim);
+}
+.variant-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  white-space: nowrap;
+}
+.variant-text .tool-name {
+  text-align: left;
 }
 @keyframes pop {
   from {
@@ -1110,12 +1206,17 @@ legend {
   padding: 16px;
   background: rgb(10 11 18 / 0.62);
 }
+/* Capped at the viewport (the backdrop's 16 px padding on each side): the header stays, the body scrolls. */
 .dialog {
   width: min(560px, 100%);
-  max-height: calc(100% - 32px);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
   animation: pop 160ms ease-out both;
+}
+.dialog > .panel-head {
+  flex: none;
 }
 .menu-list {
   display: flex;
@@ -1448,6 +1549,16 @@ kbd {
   border-style: dashed;
   border-color: var(--metal-lo);
 }
+.exhibit-points {
+  font-size: 13px;
+  color: var(--gold);
+}
+.exhibit.weakest {
+  border-color: var(--red);
+}
+.exhibit.weakest .exhibit-points {
+  color: var(--red);
+}
 .scores {
   list-style: none;
   margin: 0;
@@ -1744,9 +1855,18 @@ kbd {
 
 /* ── Smaller screens ───────────────────────────────────────────────── */
 
-@media (max-width: 1280px) {
-  .nav-label,
+@container topbar (max-width: 1620px) {
+  .nav-label {
+    display: none;
+  }
+}
+@container topbar (max-width: 1240px) {
   .stat-label {
+    display: none;
+  }
+}
+@container topbar (max-width: 1100px) {
+  .topbar .wordmark {
     display: none;
   }
 }
@@ -1767,18 +1887,16 @@ kbd {
     transform: none;
     width: min(360px, calc(100% - 2 * var(--edge)));
   }
-  .tool,
-  .variant {
+  .tool {
     width: 72px;
   }
 }
 
 @media (max-height: 720px) {
-  .tool-name {
+  .tool .tool-name {
     display: none;
   }
-  .tool,
-  .variant {
+  .tool {
     width: 60px;
     padding-top: 10px;
   }
@@ -1865,8 +1983,7 @@ kbd {
   .toolbar {
     width: 100%;
   }
-  .tool,
-  .variant {
+  .tool {
     width: 64px;
   }
   .hover-info {

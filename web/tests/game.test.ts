@@ -182,13 +182,41 @@ describe('tutorial', () => {
     expect(t.current?.charter).toBe(2);
   });
 
-  test('the second patent counts the total', () => {
-    const t = new Tutorial({ step: TUTORIAL.findIndex((s) => s.id === 'patent2'), counts: { [String(Ev.patented)]: 1 } });
-    t.feed(ev(Ev.patented, 12));
+  test('charter 2 follows its open goals: no patent step when the patent goal is already met', () => {
+    // Charter 1 done with its patent filed.
+    const t = new Tutorial({ step: TUTORIAL.findIndex((s) => s.id === 'patent'), counts: {} });
+    t.feed(ev(Ev.patented, 8));
+    t.feed(ev(Ev.charter, 1));
+    // Charter 2: plate 0/10, rod 0/10, patents held 1/1.
+    t.goals(2, [false, false, true]);
+    expect(t.current?.id).toBe('press');
+    t.feed(ev(Ev.built, Kind.press));
+    expect(t.current?.id).toBe('lathe');
+    t.feed(ev(Ev.built, Kind.lathe));
+    expect(t.current?.id).toBe('charter2');
+    expect(TUTORIAL.some((s) => s.charter === 2 && /another|one more/i.test(s.title + s.text))).toBe(false);
+  });
+
+  test('the patent step shows only while that goal is open, and goals met early pass their steps', () => {
+    const t = new Tutorial();
+    expect(t.syncCharter(2)).toBe(true);
+    // A save loaded mid-charter: plates are delivered, rods and the patent are still owed.
+    expect(t.goals(2, [true, false, false])).toBe(true);
+    expect(t.current?.id).toBe('lathe');
+    t.feed(ev(Ev.built, Kind.lathe));
+    expect(t.current?.id).toBe('patent2');
+    expect(t.current?.hint).toBe('patent');
+    expect(t.goals(2, [true, false, true])).toBe(true);
     expect(t.current?.id).toBe('charter2');
     t.feed(ev(Ev.charter, 2));
     expect(t.done).toBe(true);
     expect(t.current).toBeNull();
+  });
+
+  test("goals of another charter do not pass this charter's steps", () => {
+    const t = new Tutorial({ step: TUTORIAL.findIndex((s) => s.id === 'press'), counts: {} });
+    expect(t.goals(1, [true, true, true])).toBe(false);
+    expect(t.current?.id).toBe('press');
   });
 
   test('state round-trips, skip ends it, and a later charter jumps ahead', () => {

@@ -5,6 +5,7 @@
     "": {
       "name": "pixembly-web",
       "dependencies": {
+        "@fontsource/jersey-10": "^6.0.0",
         "@fontsource/pixelify-sans": "^6.0.0",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
@@ -21,6 +22,8 @@
     },
   },
   "packages": {
+    "@fontsource/jersey-10": ["@fontsource/jersey-10@6.0.0", "", {}, "sha512-sIXYDsjuZK6TGO6BvnAWdwU9l7CoE0okADkQ0mgxzFgHRXO8IACy0HJ3bcDGmRER0E0G+iLSTjoW1YbHJVQbBQ=="],
+
     "@fontsource/pixelify-sans": ["@fontsource/pixelify-sans@6.0.0", "", {}, "sha512-S/RBjutc/BphF1RreSKTKEVsaXadVdfmXqcyqiz6Z8+poy9X1dZfF57NkBMvu0JucjM9ItG6cnCObQcATNc1iQ=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.164.0", "", {}, "sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g=="],

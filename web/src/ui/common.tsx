@@ -111,12 +111,14 @@ export function CloseButton({ label }: { label: string }) {
   );
 }
 
-/** Focus the first control when a panel opens; give focus back when it closes. */
+/**
+ * Focus the panel itself when it opens, so Tab walks into it and Esc closes it; give focus back when it
+ * closes. Never a control inside: a search field would swallow the opening key and every shortcut after it.
+ */
 function useFocusOnOpen(ref: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const first = ref.current?.querySelector<HTMLElement>('input, button:not(.icon-btn), select, [tabindex="0"]') ?? ref.current;
-    first?.focus({ preventScroll: true });
+    ref.current?.focus({ preventScroll: true });
     return () => before?.focus({ preventScroll: true });
   }, [ref]);
 }

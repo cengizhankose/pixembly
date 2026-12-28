@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { KindInfo } from '../core/core';
 import { NONE, type Kind } from '../core/ids';
 import { short } from '../game/format';
@@ -21,29 +22,39 @@ function Cost({ k }: { k: KindInfo | undefined }) {
   );
 }
 
+/** One variant in the slim row: an icon; the chosen one adds its name and price, locked ones a lock. */
 function Variant({ kind, kinds, active }: { kind: Kind; kinds: readonly KindInfo[]; active: boolean }) {
   const k = info(kinds, kind);
   const locked = !k?.unlocked;
+  const price = !k ? '' : k.crated > 0 ? ', free from a crate' : `, ${short(k.cost)} pounds`;
+  const label = locked ? `${KIND_NAME[kind]}: unlocks with ${unlockLabel(kind)}` : `${KIND_NAME[kind]}${price}`;
   return (
     <button
       type="button"
       className={`variant${active ? ' active' : ''}${locked ? ' locked' : ''}`}
       aria-pressed={active}
       aria-disabled={locked}
-      aria-label={locked ? `${KIND_NAME[kind]}, locked: unlocks with ${unlockLabel(kind)}` : KIND_NAME[kind]}
+      aria-label={label}
+      title={label}
       onClick={() => session.chooseKind(kind)}
     >
       <KindIcon kind={kind} size={32} />
-      <span className="tool-name">{KIND_NAME[kind]}</span>
-      {locked ? (
-        <span className="tool-lock">
+      {locked && (
+        <span className="variant-lock">
           <Glyph name="lock" size={10} />
-          Charter {UNLOCKED_BY[kind]}
         </span>
-      ) : (
-        <Cost k={k} />
       )}
-      {k && k.crated > 0 && <span className="crate-badge num" aria-label={`${k.crated} in crates`}>{k.crated}</span>}
+      {active && !locked && (
+        <span className="variant-text">
+          <span className="tool-name">{KIND_NAME[kind]}</span>
+          <Cost k={k} />
+        </span>
+      )}
+      {k && k.crated > 0 && (
+        <span className="crate-badge num" aria-hidden="true">
+          {k.crated}
+        </span>
+      )}
     </button>
   );
 }
@@ -55,33 +66,73 @@ export function Toolbar() {
   const kinds = useGame((s) => s.kinds);
   const tutorialSlot = useGame((s) => s.tutorial?.slot ?? null);
   const visiting = useGame((s) => s.visiting);
-  if (visiting) return null;
 
   const activeSlot = tool === null ? -1 : SLOTS.findIndex((s) => s.includes(tool));
   const flyout = activeSlot >= 0 && SLOTS[activeSlot]!.length > 1 ? SLOTS[activeSlot]! : null;
   const toolInfo = tool === null ? undefined : info(kinds, tool);
+  const canCycle = flyout !== null && flyout.filter((k) => info(kinds, k)?.unlocked).length > 1;
+
+  const wrap = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLDivElement>(null);
+  const slotButtons = useRef<(HTMLButtonElement | null)[]>([]);
+  const [place, setPlace] = useState<{ left: number; bottom: number } | null>(null);
+
+  // The row sits on the toolbar's top edge, centred over its slot and kept inside the toolbar's width.
+  useLayoutEffect(() => {
+    const w = wrap.current;
+    const b = bar.current;
+    const r = row.current;
+    const button = slotButtons.current[activeSlot];
+    if (!w || !b || !r || !button || !flyout) return setPlace(null);
+    const measure = () => {
+      const box = w.getBoundingClientRect();
+      const slot = button.getBoundingClientRect();
+      const centre = slot.left - box.left + slot.width / 2;
+      const left = Math.max(0, Math.min(centre - r.offsetWidth / 2, box.width - r.offsetWidth));
+      setPlace({ left, bottom: b.offsetHeight - 3 });
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(w);
+    watch.observe(r);
+    b.addEventListener('scroll', measure, { passive: true });
+    return () => {
+      watch.disconnect();
+      b.removeEventListener('scroll', measure);
+    };
+  }, [activeSlot, flyout]);
+
+  if (visiting) return null;
 
   return (
-    <div className="toolbar-wrap">
+    <div ref={wrap} className={`toolbar-wrap${flyout ? ' has-flyout' : ''}`}>
       {flyout && (
-        <div className="flyout panel" role="group" aria-label="Variants">
-          <div className="flyout-row">
-            {flyout.map((k) => (
-              <Variant key={k} kind={k} kinds={kinds} active={k === tool} />
-            ))}
-          </div>
-          <span className="flyout-hint muted">Press {activeSlot + 1} again to switch</span>
+        <div
+          ref={row}
+          className="flyout"
+          role="group"
+          aria-label={`Slot ${activeSlot + 1} variants`}
+          style={place ? { left: place.left, bottom: place.bottom } : { visibility: 'hidden' }}
+        >
+          {flyout.map((k) => (
+            <Variant key={k} kind={k} kinds={kinds} active={k === tool} />
+          ))}
         </div>
       )}
       <div className="tool-hint" aria-live="polite">
         {tool === null ? (
-          <span>Pick a building with 1–8. Click a building to inspect it.</span>
+          <>
+            <span className="key-hint">Pick a building with 1–8. Click a building to inspect it.</span>
+            <span className="touch-hint">Tap a building to inspect it.</span>
+          </>
         ) : (
           <>
             <span>
               <strong>{KIND_NAME[tool]}</strong> facing {DIR_NAME[dir]}
               {isPath(tool) ? ' · drag to lay a line' : ''}
               {toolInfo && toolInfo.needs_item !== NONE ? ` · uses one ${session.item(toolInfo.needs_item)?.name ?? 'item'}` : ''}
+              {canCycle && <span className="key-hint"> · {activeSlot + 1} again for the next</span>}
             </span>
             <button type="button" className="btn metal tiny" aria-label="Rotate (R)" onClick={() => session.rotateTool(false)}>
               <Glyph name="rotate" size={10} /> Rotate
@@ -92,7 +143,7 @@ export function Toolbar() {
           </>
         )}
       </div>
-      <div className="toolbar panel" role="toolbar" aria-label="Buildings">
+      <div ref={bar} className="toolbar panel" role="toolbar" aria-label="Buildings">
         {SLOTS.map((slot, i) => {
           const remembered = tool !== null && slot.includes(tool) ? tool : memory[i]!;
           const shown = info(kinds, remembered)?.unlocked ? remembered : (slot.find((k) => info(kinds, k)?.unlocked) ?? slot[0]!);
@@ -103,6 +154,9 @@ export function Toolbar() {
           return (
             <button
               key={i}
+              ref={(el) => {
+                slotButtons.current[i] = el;
+              }}
               type="button"
               className={`tool${active ? ' active' : ''}${locked ? ' locked' : ''}${tutorialSlot === i ? ' guide' : ''}`}
               aria-pressed={active}

@@ -65,12 +65,12 @@ export function TopBar() {
         <Money value={hud.money} />
         <span className={`income num ${hud.incomePerMinute >= 0 ? 'up' : 'down'}`}>{perMinute(hud.incomePerMinute)}</span>
       </div>
-      <button type="button" className="stat stat-btn" onClick={() => session.togglePanel('notebook')} aria-label={`${hud.inventions} inventions. Open the notebook`}>
+      <button type="button" className="stat stat-btn" title="Inventions: open the notebook (N)" onClick={() => session.togglePanel('notebook')} aria-label={`${hud.inventions} inventions. Open the notebook`}>
         <Glyph name="star" />
         <span className="num">{short(hud.inventions)}</span>
         <span className="stat-label">inventions</span>
       </button>
-      <button type="button" className="stat stat-btn" onClick={() => session.togglePanel('patents')} aria-label={`${hud.patents} patents, ${hud.patentable} can be filed. Open the Patent Office`}>
+      <button type="button" className="stat stat-btn" title="Patents: open the Patent Office (P)" onClick={() => session.togglePanel('patents')} aria-label={`${hud.patents} patents, ${hud.patentable} can be filed. Open the Patent Office`}>
         <Glyph name="stamp" />
         <span className="num">{short(hud.patents)}</span>
         <span className="stat-label">patents</span>

@@ -72,7 +72,7 @@ export function Notebook() {
         <div className="nb-list">
           <div className="search">
             <Glyph name="search" size={12} />
-            <input className="field" type="search" placeholder="Search known items" aria-label="Search known items" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input className="field" type="search" placeholder="Search known items" aria-label="Search known items" aria-keyshortcuts="/" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <div className="chips" role="group" aria-label="Filter by tier">
             <button type="button" className={`chip${tier === null ? ' on' : ''}`} aria-pressed={tier === null} onClick={() => setTier(null)}>

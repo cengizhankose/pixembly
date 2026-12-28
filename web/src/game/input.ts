@@ -40,9 +40,13 @@ const PAN_KEYS: Record<string, [number, number]> = {
   arrowright: [1, 0],
 };
 
-function typing(t: EventTarget | null): boolean {
+const NOT_TEXT: Record<string, true> = { checkbox: true, radio: true, range: true, button: true, submit: true, reset: true, color: true, file: true };
+
+/** A field that takes typed text: shortcuts stay out of it. Checkboxes and sliders do not count. */
+function typing(t: EventTarget | null): t is HTMLElement {
   if (!(t instanceof HTMLElement)) return false;
-  return t.isContentEditable || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
+  if (t instanceof HTMLInputElement) return !NOT_TEXT[t.type];
+  return t.isContentEditable || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
 }
 
 /** Pointer, wheel, gesture and keyboard handling for the factory view. */
@@ -464,10 +468,14 @@ export class Input {
   // ── Keyboard ─────────────────────────────────────────────────────────
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (typing(e.target)) return;
+    const key = e.key.toLowerCase();
+    if (typing(e.target)) {
+      // Esc leaves the field and goes on to close the panel; every other key belongs to the field.
+      if (key !== 'escape') return;
+      e.target.blur();
+    }
     const s = store.getState();
     if (s.screen !== 'game') return;
-    const key = e.key.toLowerCase();
     const session = this.session;
 
     if (key === 'escape') {
@@ -513,14 +521,26 @@ export class Input {
       }
       case 'q':
         return session.pick();
+      // Panel keys are never typed: the panel may move focus before the character would land.
       case 'p':
+        e.preventDefault();
         return session.togglePanel('patents');
       case 'c':
+        e.preventDefault();
         return session.togglePanel('contracts');
       case 'e':
+        e.preventDefault();
         return session.togglePanel('exhibition');
       case 'n':
+        e.preventDefault();
         return session.togglePanel('notebook');
+      case '/': {
+        const search = document.querySelector<HTMLInputElement>('.drawer input[type="search"], .inspector input[type="search"]');
+        if (!search) return;
+        e.preventDefault();
+        search.focus();
+        return;
+      }
       case ',':
         return session.slower();
       case '.':

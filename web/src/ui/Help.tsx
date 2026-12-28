@@ -18,7 +18,8 @@ const CONTROLS: [string, string][] = [
   ['N', 'Notebook'],
   ['C', 'Contracts'],
   ['E', 'Great Exhibition'],
-  ['Esc', 'Cancel, close a panel, or open the menu'],
+  ['/', 'Search in the open panel'],
+  ['Esc', 'Cancel, leave a search field, close a panel, or open the menu'],
   ['F1 or ?', 'This sheet'],
 ];
 

@@ -34,6 +34,8 @@ const GLYPHS = {
   star: ['...x...', '...x...', 'xxxxxxx', '.xxxxx.', '..xxx..', '.xx.xx.', 'x.....x'],
   search: ['.xxx...', 'x...x..', 'x...x..', 'x...x..', '.xxxx..', '....xx.', '.....xx'],
   box: ['.xxxxx.', 'x.....x', 'xxxxxxx', 'x..x..x', 'x..x..x', 'x.....x', 'xxxxxxx'],
+  /** A speech balloon with three dots and a tail: feedback. */
+  speech: ['xxxxxxx', 'x.....x', 'x.x.x.x', 'x.....x', 'xxxxxxx', '.xx....', '.x.....'],
 } as const;
 export type GlyphName = keyof typeof GLYPHS;
 

@@ -2,6 +2,7 @@ import { Audio, type Sound } from '../audio';
 import {
   compileCore,
   Core,
+  LoadError,
   type BuildingInfo,
   type Charter,
   type Contract,
@@ -17,6 +18,7 @@ import { ERRORS, Ev, Kind, MAP_W, NONE, Op, Query, TICKS_PER_SECOND, type Dir } 
 import { claimWorldFirst } from '../online/ledger';
 import type { OnlineHost } from '../online/types';
 import { Renderer } from '../render';
+import * as site from '../site/client';
 import type { PathStep } from './belt';
 import { duration, short } from './format';
 import { Input } from './input';
@@ -94,7 +96,45 @@ export class Session implements OnlineHost {
     window.addEventListener('pagehide', this.onPageHide);
     this.applySettings(store.getState().settings);
     store.setState({ hasSave: await hasSave() });
+    await this.checkPlayer();
+  }
+
+  /** On the public site the engine is asked for only once the server knows the player; other builds go straight on. */
+  async checkPlayer(): Promise<void> {
+    store.setState({ account: site.SITE ? 'checking' : 'off', accountError: null });
+    try {
+      const { account, email } = await site.checkAccount();
+      store.setState({ account, email });
+    } catch (e) {
+      store.setState({ account: 'unreachable', accountError: site.readable(e) });
+      return;
+    }
+    if (store.getState().account !== 'out') await this.loadModule();
+  }
+
+  /** Public site: remembers the player, then loads the engine. Throws a `SiteError` worded for the gate. */
+  async join(address: string, news: boolean): Promise<void> {
+    store.setState({ email: await site.join(address, news) });
     await this.loadModule();
+    // A refused engine clears the address again: the cookie did not stick.
+    if (store.getState().email === null) {
+      throw new site.SiteError('This browser did not keep the sign-in. Allow cookies for this site, then try again.', 401);
+    }
+    store.setState({ account: 'in' });
+  }
+
+  /** Public site: saves, forgets the address in this browser and goes back to the gate. Throws a `SiteError`. */
+  async leave(): Promise<void> {
+    this.saveNow();
+    await this.saving;
+    await site.leave();
+    this.quitToTitle();
+    this.signedOut();
+  }
+
+  /** The server no longer knows this browser: the gate shows on the title; a running factory plays on. */
+  signedOut(): void {
+    store.setState({ account: 'out', email: null });
   }
 
   async loadModule(): Promise<void> {
@@ -103,6 +143,7 @@ export class Session implements OnlineHost {
       this.module = await compileCore();
       store.setState({ core: 'ready' });
     } catch (e) {
+      if (site.SITE && e instanceof LoadError && e.status === 401) return this.signedOut();
       store.setState({ core: 'error', coreError: e instanceof Error ? e.message : 'The game engine could not load' });
     }
   }

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Pixembly gelen kutusu</title>
+    <style>
+      :root { color-scheme: dark; --bg: #14151f; --panel: #20222f; --line: #3a3d52; --text: #e8ecf2; --muted: #a3abbd; --blue: #5cc8ff; --orange: #f08a24; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+      main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+      h1 { font-size: 22px; margin: 0; }
+      header, .row, .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+      header { justify-content: space-between; margin-bottom: 16px; }
+      .tabs { margin-bottom: 16px; }
+      button, input { font: inherit; color: inherit; min-height: 40px; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+      button { cursor: pointer; }
+      button[aria-pressed='true'] { background: var(--orange); border-color: var(--orange); color: #14151f; font-weight: 600; }
+      :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+      ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+      li { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+      li.done { opacity: 0.65; }
+      .text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+      .muted { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+      .tag { font-size: 14px; font-weight: 600; color: var(--orange); }
+      a { color: var(--blue); }
+      .push { margin-left: auto; }
+      .error { color: #ff8a7a; }
+      form { display: grid; gap: 12px; max-width: 320px; margin: 15vh auto 0; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="login" hidden>
+        <h1>Pixembly gelen kutusu</h1>
+        <label for="password">Şifre</label>
+        <input id="password" type="password" autocomplete="current-password" required />
+        <button>Giriş yap</button>
+        <p class="error" id="login-error" role="alert"></p>
+      </form>
+      <section id="box" hidden>
+        <header>
+          <h1>Pixembly gelen kutusu</h1>
+          <button id="refresh" type="button">Yenile</button>
+        </header>
+        <div class="tabs" id="tabs"></div>
+        <p class="error" id="error" role="alert"></p>
+        <div class="row" id="players-tools" hidden><button id="copy" type="button"></button></div>
+        <ul id="list"></ul>
+      </section>
+    </main>
+    <script type="module" src="/inbox/inbox.js"></script>
+  </body>
+</html>

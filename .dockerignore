@@ -2,6 +2,7 @@
 .playtest
 **/node_modules
 **/dist
+site/test
 server
 core
 tools

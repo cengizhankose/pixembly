@@ -4,7 +4,8 @@ A factory game set in the Industrial Revolution, with endless inventions. Dig or
 conveyor belts, make things nobody has made before, patent them before your rivals do, and win the Great
 Exhibition of 1851.
 
-**[Play it in your browser](https://pixembly.cengizhankose.com)**. Free, no account, nothing to install.
+**[Play it in your browser](https://pixembly.cengizhankose.com)**. Free, nothing to install. The site asks for an email
+address first ([why](https://pixembly.cengizhankose.com/privacy)); a copy you run yourself does not.
 
 ![A clay pot goes through a loom, and the game invents and offers to patent a new item](docs/media/gameplay.gif)
 
@@ -41,6 +42,7 @@ Pixembly was written by AI coding agents (Claude) under the direction of
 | `core/economy/` | Market, patents, rivals, charters, contracts, exhibition |
 | `core/sim/` | Map, belts, machines, saves, the Wasm surface |
 | `web/src/` | Bridge, renderer, interface, sound |
+| `site/` | The public site: serves the game, asks for an address, takes feedback ([docs/SITE.md](docs/SITE.md)) |
 | `server/` | Optional registry: world patents, factory visits, trade. Not running on the public site |
 
 ## Run it yourself
@@ -69,6 +71,7 @@ tools/build.sh                   # core/ -> web/public/pixembly.wasm
 (cd core && blood test)                    # rules
 (cd web && bun test)                       # bridge, input, art, sound
 (cd server && bun test)                    # registry
+(cd site && TEST_DATABASE_URL=postgres://... bun test)   # public site, needs an empty Postgres database
 bun tools/playtest/core-run.ts 1,2         # a bot plays whole games on the bare Wasm core
 ```
 
@@ -82,7 +85,7 @@ bun tools/playtest/core-run.ts 1,2         # a bot plays whole games on the bare
 - The registry cannot stop cheating: saves and money live in the player's browser. See
   [server/README.md](server/README.md).
 
-Bug reports and ideas are welcome in the issues.
+Bug reports and ideas are welcome in the issues, or through "Give feedback" in the game.
 
 ## License
 

@@ -2,6 +2,7 @@ import { useRef, useState, type ChangeEvent } from 'react';
 import { session } from '../game/session';
 import { useGame, type Settings as S } from '../game/store';
 import { DEFAULT_SERVER } from '../online/client';
+import { readable } from '../site/client';
 import { Dialog } from './common';
 
 function Volume({ id, label, k }: { id: string; label: string; k: 'master' | 'music' | 'effects' }) {
@@ -15,10 +16,46 @@ function Volume({ id, label, k }: { id: string; label: string; k: 'master' | 'mu
   );
 }
 
+/** Public site only: the address this browser plays under, and a way to swap it. */
+function Account() {
+  const email = useGame((s) => s.email);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const leave = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await session.leave();
+    } catch (e) {
+      setError(readable(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <fieldset>
+      <legend>Your email</legend>
+      <div className="email-row">
+        <span className="email-address">{email}</span>
+        <button type="button" className="btn metal tiny" disabled={busy} aria-busy={busy} onClick={() => void leave()}>
+          {busy ? 'Saving and leaving…' : 'Use another address'}
+        </button>
+      </div>
+      {error && (
+        <p className="error-text small" role="alert">
+          {error}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 export function Settings() {
   const s = useGame((st) => st.settings);
   const saveError = useGame((st) => st.saveError);
   const lastSave = useGame((st) => st.lastSave);
+  const signedIn = useGame((st) => st.account === 'in');
   const [server, setServer] = useState(s.server);
   const [importError, setImportError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,6 +140,8 @@ export function Settings() {
         </div>
         <p className="muted small">Optional. Used for world-first patents, visits and trades. The game never needs it.</p>
       </fieldset>
+
+      {signedIn && <Account />}
     </Dialog>
   );
 }

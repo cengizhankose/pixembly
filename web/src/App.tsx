@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { OnlinePanel } from './online/OnlinePanel';
 import { session } from './game/session';
 import { useGame, type Panel } from './game/store';
+import { FeedbackButton, FeedbackDialog } from './site/Feedback';
 import { CharterCard } from './ui/CharterCard';
 import { Drawer } from './ui/common';
 import { Contracts } from './ui/Contracts';
@@ -49,10 +50,12 @@ function PanelView({ panel }: { panel: Panel }) {
       return <Menu />;
     case 'confirmNew':
       return <ConfirmNew />;
+    case 'feedback':
+      return <FeedbackDialog />;
   }
 }
 
-const TITLE_PANELS: readonly Panel[] = ['online', 'settings', 'help', 'confirmNew'];
+const TITLE_PANELS: readonly Panel[] = ['online', 'settings', 'help', 'confirmNew', 'feedback'];
 
 export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -61,6 +64,7 @@ export function App() {
   const victory = useGame((s) => s.victory);
   const fatal = useGame((s) => s.fatal);
   const selected = useGame((s) => s.selected !== null);
+  const signedIn = useGame((s) => s.account === 'in');
 
   useEffect(() => (canvas.current ? session.attach(canvas.current) : undefined), []);
 
@@ -90,7 +94,7 @@ export function App() {
 
   const inGame = screen === 'game';
   const shownPanel = panel && (inGame || TITLE_PANELS.includes(panel)) ? panel : null;
-  const drawerOpen = shownPanel !== null && !['settings', 'help', 'menu', 'confirmNew'].includes(shownPanel);
+  const drawerOpen = shownPanel !== null && !['settings', 'help', 'menu', 'confirmNew', 'feedback'].includes(shownPanel);
 
   return (
     <>
@@ -114,6 +118,8 @@ export function App() {
           <Toolbar />
           <HoverInfo />
           <PausedBadge />
+          {/* Dialogs and phone drawers cover it; it stays mounted so closing the feedback dialog gives focus back. */}
+          {signedIn && <FeedbackButton />}
         </div>
       )}
       {screen === 'title' && <Title />}

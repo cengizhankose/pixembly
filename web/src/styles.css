@@ -1971,6 +1971,162 @@ kbd {
   display: none;
 }
 
+/* ── Public site: email gate and feedback (docs/SITE.md) ──────────── */
+
+.gate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gate .field-label {
+  margin: 0;
+}
+.gate .field {
+  min-height: 44px;
+}
+.gate .check {
+  align-items: flex-start;
+  min-height: 0;
+  padding: 4px 0;
+}
+.gate .check input {
+  flex: none;
+  margin: 0;
+}
+.gate .btn {
+  margin-top: 2px;
+}
+.gate-note {
+  color: var(--gold);
+}
+.gate a {
+  color: var(--blue-hi);
+  text-underline-offset: 3px;
+}
+/* With a phone keyboard up the panel may not fit: the title scrolls instead of cutting the button off. */
+.title:has(.gate) {
+  overflow-y: auto;
+}
+@media (max-height: 560px) {
+  .title:has(.gate) .title-logo {
+    min-height: 40px;
+  }
+  .title:has(.gate) .title-menu {
+    margin-bottom: 0;
+  }
+}
+
+/* Bottom right, clear of the centred toolbar: beside it on wide screens, above it on narrow ones. */
+.feedback-btn {
+  position: absolute;
+  right: max(var(--edge), env(safe-area-inset-right));
+  bottom: max(var(--edge), env(safe-area-inset-bottom));
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.feedback-btn.in-menu {
+  position: static;
+  align-self: flex-end;
+  width: auto;
+  min-height: 32px;
+  margin-top: 2px;
+}
+@media (max-width: 999px) {
+  /* Just above the toolbar strip, measured by Feedback.tsx. */
+  .feedback-btn:not(.in-menu) {
+    bottom: calc(var(--above-toolbar, 140px) + 6px);
+  }
+}
+@media (max-width: 760px) {
+  /* The inspector takes that spot when it is open. */
+  .inspector ~ .feedback-btn {
+    display: none;
+  }
+}
+
+.choices {
+  border: 0;
+  background: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+.choices legend {
+  padding: 0;
+}
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.choice {
+  position: relative;
+  flex: 1 1 auto;
+}
+.choice input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.choice span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 4px 12px;
+  background: var(--surface-sunk);
+  border: 3px solid var(--outline);
+  box-shadow: inset 2px 2px 0 rgb(0 0 0 / 0.5);
+  font-family: var(--font-pixel);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.choice:hover span {
+  background: #22253a;
+}
+.choice input:checked + span {
+  background: #1e3252;
+  border-color: var(--gold);
+}
+.choice input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.feedback-text {
+  display: block;
+  min-height: 120px;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1.4;
+}
+.feedback-count {
+  margin-top: 2px;
+  text-align: right;
+  color: var(--text-dim);
+}
+.feedback-form .key-hint {
+  margin-left: auto;
+}
+.feedback-sent p {
+  margin-bottom: 8px;
+}
+.email-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.email-address {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ── Smaller screens ───────────────────────────────────────────────── */
 
 /* Content widths (bar width minus 34 px), measured from the fonts with every panel button shown and money

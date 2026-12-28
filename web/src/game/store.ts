@@ -2,6 +2,7 @@ import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import type { Hud, KindInfo } from '../core/core';
 import type { Dir, Kind } from '../core/ids';
+import { SITE } from '../site/client';
 import type { Telegram } from './saves';
 import { SLOTS } from './slots';
 import type { TutorialStep } from './tutorial';
@@ -17,7 +18,8 @@ export type Panel =
   | 'settings'
   | 'help'
   | 'menu'
-  | 'confirmNew';
+  | 'confirmNew'
+  | 'feedback';
 
 /** Panels that sit in the right-hand drawer; the rest are centred dialogs. */
 export const DRAWERS: readonly Panel[] = ['patents', 'notebook', 'warehouse', 'contracts', 'exhibition', 'telegrams', 'online'];
@@ -46,6 +48,12 @@ export interface CursorNote {
   y: number;
   tone: 'error' | 'info';
 }
+
+/**
+ * The public site's sign-in (docs/SITE.md). `off` in every other build. `checking` until the server answered;
+ * `unreachable` when it did not, which is not the same as signed out.
+ */
+export type Account = 'off' | 'checking' | 'out' | 'in' | 'unreachable';
 
 export interface GameState {
   screen: 'title' | 'game';
@@ -84,6 +92,10 @@ export interface GameState {
   rev: number;
   slowRev: number;
   settings: Settings;
+  account: Account;
+  /** The signed-in address on the public site. */
+  email: string | null;
+  accountError: string | null;
 }
 
 const SETTINGS_KEY = 'pixembly.settings';
@@ -144,6 +156,9 @@ export const store = createStore<GameState>()(() => ({
   rev: 0,
   slowRev: 0,
   settings: loadSettings(),
+  account: SITE ? 'checking' : 'off',
+  email: null,
+  accountError: null,
 }));
 
 export function useGame<T>(selector: (s: GameState) => T): T {

@@ -182,14 +182,31 @@ interface Buffer {
   bytes: number;
 }
 
+/** The engine file did not arrive; `status` 401 on the public site means the player has not joined. */
+export class LoadError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 let modulePromise: Promise<WebAssembly.Module> | undefined;
 
 export function compileCore(url = 'pixembly.wasm'): Promise<WebAssembly.Module> {
-  modulePromise ??= (async () => {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`);
-    return WebAssembly.compile(await res.arrayBuffer());
-  })();
+  if (!modulePromise) {
+    const p = (async () => {
+      const res = await fetch(url);
+      if (!res.ok) throw new LoadError(`Could not load ${url} (${res.status})`, res.status);
+      return WebAssembly.compile(await res.arrayBuffer());
+    })();
+    modulePromise = p;
+    // A failed load is forgotten, so the next call asks again.
+    p.catch(() => {
+      if (modulePromise === p) modulePromise = undefined;
+    });
+  }
   return modulePromise;
 }
 

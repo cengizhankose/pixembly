@@ -1,0 +1,163 @@
+/// Market and warehouse: demand, prices, depot arrivals, selling.
+namespace pix
+
+/// Demand never takes an item below this share of its base price on its own (parts per million).
+pub const DEMAND_FLOOR: u64 = 400_000
+/// Each sale removes this share of the item's remaining demand (ppm) and a smaller share of its family's.
+pub const SALE_DROP: u64 = 70_000
+pub const FAMILY_DROP: u64 = 8_000
+/// The family's own floor: the most a family-wide glut can take on top.
+pub const FAMILY_FLOOR: u64 = 900_000
+/// Each second demand regains this fraction (1/N) of what it lost: about N seconds to mostly recover.
+pub const RECOVERY_SECONDS: u64 = 150
+
+pub fn ec_value(c: Catalog, item: u32) -> u64 { std.num.min(c.item(item).value, 1_000_000_000) }
+
+pub fn ec_family(c: Catalog, item: u32) -> u64 { (c.item(item).family % 256).to_u64() }
+
+/// Effective demand of `item`, ppm of base price, with the family share.
+pub fn ec_demand_eff(e: Economy, c: Catalog, item: u32) -> u64 {
+    let x: u64 = if item.to_u64() < e.demand.len() { e.demand[item.to_u64()].to_u64() } else { DEMAND_FULL.to_u64() }
+    let fx = e.fam[ec_family(c, item)].to_u64()
+    let own = DEMAND_FLOOR + (1_000_000 - DEMAND_FLOOR) * x / 1_000_000
+    let fam = FAMILY_FLOOR + (1_000_000 - FAMILY_FLOOR) * fx / 1_000_000
+    own * fam / 1_000_000
+}
+
+/// Percent applied for patents and licences, before the rival's cut.
+pub fn ec_patent_pct(e: Economy, item: u32) -> u64 {
+    let f = ec_flag(e, item)
+    let pct: u64 = if ec_owner(e, item) == 1 || (f & F_WORLD_LICENSE) != 0 { 150 } else { 100 }
+    if (f & F_WORLD_FIRST) != 0 { pct * 110 / 100 } else { pct }
+}
+
+/// True when a rival holds the patent and nothing frees you from their 30%.
+pub fn ec_rival_cut(e: Economy, item: u32) -> bool {
+    let f = ec_flag(e, item)
+    ec_owner(e, item) >= 2 && (f & (F_LICENSED | F_WORLD_LICENSE)) == 0
+}
+
+/// Gross sale price of one piece in thousandths: value x demand x patent, world and rail factors.
+pub fn ec_price_milli(e: Economy, c: Catalog, item: u32, rail: bool) -> u64 {
+    if item >= c.len() { return 0 }
+    let p = ec_value(c, item) * ec_demand_eff(e, c, item) / 1000
+    p = p * ec_patent_pct(e, item) / 100
+    if rail { p = p * 125 / 100 }
+    p
+}
+
+/// What the player keeps of one sale, in thousandths.
+pub fn ec_net_milli(e: Economy, c: Catalog, item: u32, rail: bool) -> u64 {
+    let p = ec_price_milli(e, c, item, rail)
+    if ec_rival_cut(e, item) { p * 70 / 100 } else { p }
+}
+
+/// Sells one piece at market. Returns thousandths received.
+pub fn ec_sell_one(mut e: Economy, c: Catalog, item: u32, rail: bool) -> u64 {
+    if item >= c.len() || item.to_u64() >= e.demand.len() { return 0 }
+    let gross = ec_price_milli(e, c, item, rail)
+    let net = if ec_rival_cut(e, item) { gross * 70 / 100 } else { gross }
+    e.royalties_out = e.royalties_out.saturating_add(gross - net)
+    let i = item.to_u64()
+    let x = e.demand[i].to_u64()
+    e.demand[i] = (x - x * SALE_DROP / 1_000_000).to_u32()
+    let fi = ec_family(c, item)
+    let fx = e.fam[fi].to_u64()
+    e.fam[fi] = (fx - fx * FAMILY_DROP / 1_000_000).to_u32()
+    e.earned[i] = e.earned[i].saturating_add(net)
+    ec_gain(mut e, net)
+    ec_note_sold(mut e, item, net)
+    net
+}
+
+priv fn ec_note_sold(mut e: Economy, item: u32, milli: u64) {
+    for k in 0..e.sold_item.len() {
+        if e.sold_item[k] == item {
+            e.sold_amount[k] = e.sold_amount[k].saturating_add(milli)
+            return
+        }
+    }
+    e.sold_item.push(item)
+    e.sold_amount.push(milli)
+}
+
+/// One EV_SOLD per item per 10 ticks.
+pub fn ec_flush_sold(mut e: Economy) {
+    for k in 0..e.sold_item.len() {
+        let item = e.sold_item[k]
+        let amount = (e.sold_amount[k] + 500) / 1000
+        e.emit(EV_SOLD, item.to_i32(), ec_i32(amount), 0, 0, 0)
+    }
+    e.sold_item.clear()
+    e.sold_amount.clear()
+}
+
+/// Once a second: every item and family regains part of what it lost.
+pub fn ec_market_recover(mut e: Economy) {
+    let full = DEMAND_FULL
+    for x in mut e.demand {
+        if x < full { x = x + (full - x + RECOVERY_SECONDS.to_u32() - 1) / RECOVERY_SECONDS.to_u32() }
+    }
+    for x in mut e.fam {
+        if x < full { x = x + (full - x + RECOVERY_SECONDS.to_u32() - 1) / RECOVERY_SECONDS.to_u32() }
+    }
+}
+
+/// Items back from a removed building (or a refunded Steam Engine): into the warehouse whatever
+/// `keep` says, the part above the cap sold.
+pub fn Economy.store(mut e: Economy, c: Catalog, item: u32, n: u32) {
+    if item >= c.len() { return }
+    ec_grow(mut e, c.len())
+    ec_store(mut e, c, item, n)
+}
+
+/// Puts pieces in the warehouse; above the cap they are sold.
+pub fn ec_store(mut e: Economy, c: Catalog, item: u32, n: u32) {
+    if item.to_u64() >= e.stock.len() { return }
+    let room = if e.stock[item.to_u64()] >= KEEP_CAP { 0 } else { KEEP_CAP - e.stock[item.to_u64()] }
+    let put = std.num.min(room, n)
+    e.stock[item.to_u64()] += put
+    for _ in 0..n - put { let _ = ec_sell_one(mut e, c, item, false) }
+}
+
+/// An item entered a depot. The active charter takes it first (and it is paid at market), then an
+/// accepted contract; otherwise it is kept or sold. The hall is fed by its own belts (`exhibit`), so
+/// ordinary depot traffic never fills it with whatever happens to arrive.
+pub fn Economy.delivered(mut e: Economy, c: Catalog, item: u32, rail: bool) {
+    if item >= c.len() { return }
+    ec_grow(mut e, c.len())
+    ec_resolve_goals(mut e, c)
+    e.delivered += 1
+    if ec_charter_takes(mut e, item) {
+        let _ = ec_sell_one(mut e, c, item, rail)
+        return
+    }
+    if ec_contract_takes(mut e, item) { return }
+    if (ec_flag(e, item) & F_KEEP) != 0 {
+        ec_store(mut e, c, item, 1)
+        return
+    }
+    let _ = ec_sell_one(mut e, c, item, rail)
+}
+
+/// Sells up to `n` from the warehouse. Returns whole units received.
+pub fn ec_sell_stock(mut e: Economy, c: Catalog, item: u32, n: u32) -> u64 {
+    let have = ec_stock(e, item)
+    let k = std.num.min(have, n)
+    let got: u64 = 0
+    for _ in 0..k {
+        e.stock[item.to_u64()] -= 1
+        got += ec_sell_one(mut e, c, item, false)
+    }
+    got / 1000
+}
+
+/// Base value of the warehouse.
+pub fn ec_stock_value(e: Economy, c: Catalog) -> u64 {
+    let s: u64 = 0
+    let n = std.num.min(e.stock.len(), c.len().to_u64())
+    for i in 0..n {
+        if e.stock[i] > 0 { s = s.saturating_add(e.stock[i].to_u64() * ec_value(c, i.to_u32())) }
+    }
+    s
+}

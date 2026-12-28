@@ -1,0 +1,214 @@
+/// Hand-written content: raw resources, Scrap, then curated items in progression order.
+/// Indices are fixed by this order; never reorder or remove an entry (saves refer to indices).
+namespace pix
+
+priv fn ct_c(mut c: Catalog, id: str, name: str, shape: u32, c0: u32, c1: u32, c2: u32, mat: u32, traits: u32, machine: u32, a: str, b: str) {
+    ct_add(mut c, id, name, shape, c0, c1, c2, ct_props(mat, shape, traits), machine, a, b)
+}
+
+priv fn ct_raw(mut c: Catalog, id: str, name: str, shape: u32, c0: u32, c1: u32, c2: u32, mat: u32) {
+    ct_c(mut c, id, name, shape, c0, c1, c2, mat, 0, 0, "", "")
+}
+
+pub fn ct_build_curated(mut c: Catalog) {
+    let F = K_FURNACE
+    let P = K_PRESS
+    let L = K_LATHE
+    let W = K_LOOM
+    let A = K_ASSEMBLER
+    let V = K_VAT
+
+    // Raw resources 0..7, in the order of the contract.
+    ct_raw(mut c, "iron_ore", "Iron Ore", CT_F_ORE, 0xb8c6d6, 0x9a6b4f, 0x5e3c2e, CT_M_IRON)
+    ct_raw(mut c, "copper_ore", "Copper Ore", CT_F_ORE, 0xf08a24, 0x7a7f8c, 0x4a4e5a, CT_M_COPPER)
+    ct_raw(mut c, "coal", "Coal", CT_F_CHUNK, 0x3a3d4a, 0x646a7e, 0x20222c, CT_M_COAL)
+    ct_raw(mut c, "stone", "Stone", CT_F_CHUNK, 0x9aa3ad, 0xc4ccd4, 0x646c76, CT_M_STONE)
+    ct_raw(mut c, "log", "Log", CT_F_LOG, 0x8a4a2a, 0xd9a066, 0x5a2e1a, CT_M_WOOD)
+    ct_raw(mut c, "cotton", "Cotton", CT_F_FIBER, 0xd8dde6, 0xffffff, 0x3d8a3a, CT_M_COTTON)
+    ct_raw(mut c, "sand", "Sand", CT_F_POWDER, 0xe0c890, 0xf8e8b8, 0xa08850, CT_M_SAND)
+    ct_raw(mut c, "clay", "Clay", CT_F_CHUNK, 0xb86a4a, 0xd9906a, 0x7a3e28, CT_M_CLAY)
+    // 8: the one shared result of nonsense.
+    ct_raw(mut c, "scrap", "Scrap", CT_F_SLAG, 0x8a7a6a, 0xb0a090, 0x4a4038, CT_M_NONE)
+    c.items[CT_SCRAP].scrap = true
+    c.items[CT_SCRAP].value = 1
+
+    // The 30 items of the first prototype, same names, looks and recipes.
+    ct_c(mut c, "iron_ingot", "Iron Ingot", CT_F_INGOT, 0x8f9bab, 0xc9d3dd, 0x5a6474, CT_M_IRON, 0, F, "iron_ore", "")
+    ct_canon(mut c)
+    ct_c(mut c, "copper_ingot", "Copper Ingot", CT_F_INGOT, 0xe0782a, 0xffb066, 0x9a4a1a, CT_M_COPPER, 0, F, "copper_ore", "")
+    ct_canon(mut c)
+    ct_c(mut c, "brick", "Brick", CT_F_BRICK, 0xb84a32, 0xe06a48, 0x7a2a1e, CT_M_CERAMIC, 0, F, "stone", "")
+    ct_c(mut c, "charcoal", "Charcoal", CT_F_CHUNK, 0x2c2a2a, 0x55504c, 0x161414, CT_M_COAL, 0, F, "log", "")
+    ct_c(mut c, "coke", "Coke", CT_F_CHUNK, 0x4a4e5c, 0x7a8294, 0x2a2d38, CT_M_COAL, CT_T_HOT, F, "coal", "")
+    ct_c(mut c, "steel_ingot", "Steel Ingot", CT_F_INGOT, 0x5f8fc0, 0xa9d0f0, 0x34557a, CT_M_STEEL, 0, F, "iron_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "iron_plate", "Iron Plate", CT_F_PLATE, 0x8f9bab, 0xc9d3dd, 0x5a6474, CT_M_IRON, 0, P, "iron_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "copper_plate", "Copper Plate", CT_F_PLATE, 0xe0782a, 0xffb066, 0x9a4a1a, CT_M_COPPER, 0, P, "copper_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "steel_plate", "Steel Plate", CT_F_PLATE, 0x5f8fc0, 0xa9d0f0, 0x34557a, CT_M_STEEL, 0, P, "steel_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "plank", "Plank", CT_F_PLANK, 0xc08040, 0xe0b070, 0x7a4a22, CT_M_WOOD, 0, L, "log", "")
+    ct_canon(mut c)
+    ct_c(mut c, "iron_rod", "Iron Rod", CT_F_ROD, 0x8f9bab, 0xd6dee6, 0x5a6474, CT_M_IRON, 0, L, "iron_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "screw", "Screw", CT_F_SCREW, 0x8f9bab, 0xd6dee6, 0x5a6474, CT_M_IRON, 0, L, "iron_rod", "")
+    ct_canon(mut c)
+    ct_c(mut c, "copper_wire", "Copper Wire", CT_F_COIL, 0xf08a24, 0xffc078, 0x6a4a3a, CT_M_COPPER, 0, L, "copper_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "gear", "Gear", CT_F_GEAR, 0x8f9bab, 0xc9d3dd, 0x5a6474, CT_M_IRON, 0, L, "iron_plate", "")
+    ct_canon(mut c)
+    ct_c(mut c, "steel_pipe", "Steel Pipe", CT_F_PIPE, 0x5f8fc0, 0xa9d0f0, 0x34557a, CT_M_STEEL, 0, L, "steel_plate", "")
+    ct_canon(mut c)
+    ct_c(mut c, "yarn", "Yarn", CT_F_COIL, 0xe8e2d0, 0xfffaf0, 0x8a5a3a, CT_M_COTTON, 0, W, "cotton", "")
+    ct_canon(mut c)
+    ct_c(mut c, "cloth", "Cloth", CT_F_CLOTH, 0xd8cdb0, 0xf2ead6, 0x9a8a6a, CT_M_COTTON, 0, W, "yarn", "")
+    ct_canon(mut c)
+    ct_c(mut c, "gearbox", "Gearbox", CT_F_DEVICE, 0x2f8fe0, 0x5cc8ff, 0x1f5fb0, CT_M_IRON, CT_T_GEARED, A, "gear", "iron_plate")
+    ct_c(mut c, "crankshaft", "Crankshaft", CT_F_ROD, 0xa0aab8, 0xe0e8f0, 0x4a5464, CT_M_IRON, CT_T_GEARED, A, "gear", "iron_rod")
+    ct_c(mut c, "crate", "Crate", CT_F_CRATE, 0xc08040, 0xe0b070, 0x7a4a22, CT_M_WOOD, 0, A, "plank", "screw")
+    ct_c(mut c, "brick_wall", "Brick Wall", CT_F_WALL, 0xb84a32, 0xe06a48, 0x4a2a26, CT_M_CERAMIC, 0, A, "brick", "brick")
+    ct_c(mut c, "electromagnet", "Electromagnet", CT_F_COIL, 0xf08a24, 0xffc078, 0x5a6474, CT_M_COPPER, CT_T_ELECTRIC, A, "copper_wire", "iron_rod")
+    ct_c(mut c, "sail", "Sail", CT_F_CLOTH, 0xf2ead6, 0xffffff, 0xb0a080, CT_M_COTTON, 0, A, "cloth", "plank")
+    ct_c(mut c, "garment", "Garment", CT_F_GARMENT, 0x3a6ac0, 0x6a9ae0, 0x223f7a, CT_M_COTTON, 0, A, "cloth", "yarn")
+    ct_c(mut c, "boiler", "Boiler", CT_F_TANK, 0xc86a2a, 0xf09a50, 0x7a3a1a, CT_M_STEEL, CT_T_HOT, A, "steel_plate", "copper_plate")
+    ct_c(mut c, "piston", "Piston", CT_F_PIPE, 0x7a8698, 0xc0cad6, 0x465060, CT_M_STEEL, 0, A, "steel_pipe", "iron_rod")
+    ct_c(mut c, "spinning_jenny", "Spinning Jenny", CT_F_DEVICE, 0xb06a3a, 0xd9a066, 0x6a3a1e, CT_M_WOOD, CT_T_WOVEN | CT_T_GEARED, A, "gear", "plank")
+    ct_c(mut c, "steam_engine", "Steam Engine", CT_F_ENGINE, 0xf08a24, 0xffb347, 0xa8541a, CT_M_STEEL, 0, A, "boiler", "piston")
+    ct_c(mut c, "power_loom", "Power Loom", CT_F_DEVICE, 0x2aa59a, 0x6ae0d0, 0x17665e, CT_M_IRON, CT_T_POWERED | CT_T_WOVEN, A, "steam_engine", "spinning_jenny")
+    ct_c(mut c, "locomotive", "Locomotive", CT_F_VEHICLE, 0x3a3f4e, 0xe04a2a, 0x1e2029, CT_M_IRON, CT_T_POWERED | CT_T_HOT, A, "steam_engine", "steel_plate")
+
+    // Sand, clay and the kiln.
+    ct_c(mut c, "glass", "Glass", CT_F_BLOCK, 0x8ad8e8, 0xd0f4ff, 0x4a98b0, CT_M_GLASS, 0, F, "sand", "")
+    ct_canon(mut c)
+    ct_c(mut c, "terracotta", "Terracotta", CT_F_BRICK, 0xd07850, 0xf0a078, 0x8a4228, CT_M_CERAMIC, 0, F, "clay", "")
+    ct_c(mut c, "crushed_stone", "Crushed Stone", CT_F_POWDER, 0xa8b0b8, 0xd0d6dc, 0x6a7078, CT_M_STONE, 0, P, "stone", "")
+    ct_canon(mut c)
+    ct_c(mut c, "window_pane", "Window Pane", CT_F_PANE, 0x9ae0f0, 0xe0faff, 0x4a98b0, CT_M_GLASS, 0, P, "glass", "")
+    ct_canon(mut c)
+    ct_c(mut c, "glass_bottle", "Glass Bottle", CT_F_BOTTLE, 0x7ad0a0, 0xc0f4d8, 0x3a8a60, CT_M_GLASS, 0, L, "glass", "")
+    ct_canon(mut c)
+    ct_c(mut c, "lens", "Lens", CT_F_PANE, 0xb0e8ff, 0xf0fcff, 0x4a90b8, CT_M_GLASS, CT_T_OPTICAL | CT_T_FINE, L, "window_pane", "")
+    ct_c(mut c, "clay_pot", "Clay Pot", CT_F_BOTTLE, 0xb86a4a, 0xd9906a, 0x7a3e28, CT_M_CLAY, 0, L, "clay", "")
+    ct_c(mut c, "earthenware_jug", "Earthenware Jug", CT_F_BOTTLE, 0xc88a5a, 0xe8b88a, 0x7a4a2a, CT_M_CERAMIC, 0, F, "clay_pot", "")
+    ct_c(mut c, "china_clay", "China Clay", CT_F_POWDER, 0xf0ece4, 0xffffff, 0xa09a90, CT_M_CLAY, 0, V, "clay", "sand")
+    ct_c(mut c, "porcelain_vase", "Porcelain Vase", CT_F_BOTTLE, 0xeef2f8, 0xffffff, 0x8a9ab8, CT_M_CERAMIC, CT_T_FINE, F, "china_clay", "")
+    ct_c(mut c, "tea_service", "Tea Service", CT_F_BOTTLE, 0xf4f0e8, 0xffffff, 0x5a7ab8, CT_M_CERAMIC, CT_T_FINE | CT_T_PAIRED, A, "porcelain_vase", "porcelain_vase")
+    ct_c(mut c, "quicklime", "Quicklime", CT_F_POWDER, 0xe8e8dc, 0xffffff, 0xa0a090, CT_M_CHEMICAL, CT_T_HOT, F, "crushed_stone", "")
+    ct_c(mut c, "mortar", "Mortar", CT_F_POWDER, 0xc8c0b0, 0xe8e0d0, 0x7a7468, CT_M_CHEMICAL, 0, V, "quicklime", "sand")
+    ct_c(mut c, "portland_cement", "Portland Cement", CT_F_POWDER, 0xb8bcc0, 0xdce0e4, 0x70747a, CT_M_CHEMICAL, 0, V, "quicklime", "clay")
+    ct_c(mut c, "concrete", "Concrete", CT_F_BLOCK, 0xa8acb0, 0xd0d4d8, 0x6a6e74, CT_M_STONE, 0, V, "portland_cement", "crushed_stone")
+
+    // Metals.
+    ct_c(mut c, "brass_ingot", "Brass Ingot", CT_F_INGOT, 0xd8b040, 0xf8dc80, 0x8a6a20, CT_M_BRASS, 0, V, "copper_ingot", "crushed_stone")
+    ct_canon(mut c)
+    ct_c(mut c, "brass_plate", "Brass Plate", CT_F_PLATE, 0xd8b040, 0xf8dc80, 0x8a6a20, CT_M_BRASS, 0, P, "brass_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "brass_tube", "Brass Tube", CT_F_PIPE, 0xe0bc50, 0xfce6a0, 0x8a6a20, CT_M_BRASS, 0, L, "brass_plate", "")
+    ct_canon(mut c)
+    ct_c(mut c, "brass_bell", "Brass Bell", CT_F_INSTRUMENT, 0xe8c450, 0xfff0b0, 0x8a6a20, CT_M_BRASS, CT_T_MUSICAL, L, "brass_ingot", "")
+    ct_c(mut c, "steel_rod", "Steel Rod", CT_F_ROD, 0x6a9ac8, 0xb4daf8, 0x34557a, CT_M_STEEL, 0, L, "steel_ingot", "")
+    ct_canon(mut c)
+    ct_c(mut c, "steel_wire", "Steel Wire", CT_F_COIL, 0x7aa8d0, 0xc4e4fc, 0x34557a, CT_M_STEEL, 0, L, "steel_rod", "")
+    ct_canon(mut c)
+    ct_c(mut c, "needle", "Needle", CT_F_ROD, 0xc0d8f0, 0xf0f8ff, 0x4a6a8a, CT_M_STEEL, CT_T_SHARP | CT_T_FINE, L, "steel_wire", "")
+    ct_c(mut c, "mainspring", "Mainspring", CT_F_COIL, 0x8ab4dc, 0xd0ecff, 0x34557a, CT_M_STEEL, CT_T_FINE, W, "steel_wire", "")
+    ct_c(mut c, "wire_mesh", "Wire Mesh", CT_F_CLOTH, 0xe08a3a, 0xffc078, 0x7a4a2a, CT_M_COPPER, 0, W, "copper_wire", "")
+    ct_c(mut c, "iron_rail", "Iron Rail", CT_F_ROD, 0x9aa4b4, 0xd6dee6, 0x4e5868, CT_M_IRON, 0, P, "iron_rod", "")
+    ct_c(mut c, "copper_kettle", "Copper Kettle", CT_F_BOTTLE, 0xe8843a, 0xffbc7a, 0x9a4a1a, CT_M_COPPER, CT_T_HOT, L, "copper_plate", "")
+
+    // The vat: chemistry and dyes.
+    ct_c(mut c, "coal_tar", "Coal Tar", CT_F_BOTTLE, 0x6a6058, 0x9a9080, 0x3a3430, CT_M_CHEMICAL, 0, V, "coal", "coal")
+    ct_c(mut c, "potash", "Potash", CT_F_POWDER, 0xd8d4c8, 0xf4f0e8, 0x8a8678, CT_M_CHEMICAL, 0, V, "charcoal", "charcoal")
+    ct_c(mut c, "saltpetre", "Saltpetre", CT_F_POWDER, 0xeeeee4, 0xffffff, 0x9a9a8a, CT_M_CHEMICAL, 0, V, "potash", "quicklime")
+    ct_c(mut c, "gunpowder", "Gunpowder", CT_F_POWDER, 0x6a6a78, 0x9a9aa8, 0x383842, CT_M_CHEMICAL, CT_T_EXPLOSIVE, V, "saltpetre", "charcoal")
+    ct_c(mut c, "lamp_black", "Lamp Black", CT_F_POWDER, 0x6a6e80, 0x9aa0b4, 0x3a3c48, CT_M_CHEMICAL, 0, F, "coal_tar", "")
+    ct_set_hue(mut c, CT_H_BLACK)
+    ct_c(mut c, "ink", "Ink", CT_F_BOTTLE, 0x4a5a9a, 0x8a9ad8, 0x262e5a, CT_M_CHEMICAL, CT_T_WRITTEN, V, "iron_ore", "log")
+    ct_set_hue(mut c, CT_H_BLACK)
+    ct_c(mut c, "red_ochre", "Red Ochre", CT_F_POWDER, 0xc85a3a, 0xe88a68, 0x7a3020, CT_M_CHEMICAL, 0, V, "clay", "iron_ore")
+    ct_set_hue(mut c, CT_H_RED)
+    ct_c(mut c, "prussian_blue", "Prussian Blue", CT_F_POWDER, 0x3a6ad0, 0x7aa0f0, 0x1e3a80, CT_M_CHEMICAL, 0, V, "iron_ore", "potash")
+    ct_set_hue(mut c, CT_H_BLUE)
+    ct_c(mut c, "verdigris", "Verdigris", CT_F_POWDER, 0x4ab89a, 0x8ae0c8, 0x26705a, CT_M_CHEMICAL, 0, V, "copper_plate", "potash")
+    ct_set_hue(mut c, CT_H_GREEN)
+    ct_c(mut c, "dyed_cloth", "Dyed Cloth", CT_F_CLOTH, 0x3a6ad0, 0x7aa0f0, 0x223f7a, CT_M_COTTON, 0, V, "cloth", "prussian_blue")
+    ct_set_hue(mut c, CT_H_BLUE)
+    ct_c(mut c, "turkey_red", "Turkey Red Cloth", CT_F_CLOTH, 0xc83a32, 0xf07060, 0x7a2020, CT_M_COTTON, 0, V, "cloth", "red_ochre")
+    ct_set_hue(mut c, CT_H_RED)
+    ct_c(mut c, "tarpaulin", "Tarpaulin", CT_F_CLOTH, 0x7a7a5a, 0xa8a880, 0x3a3a28, CT_M_COTTON, 0, V, "cloth", "coal_tar")
+    ct_set_treat(mut c, CT_M_COAL)
+    ct_c(mut c, "carbolic_soap", "Carbolic Soap", CT_F_BLOCK, 0xe89ab0, 0xffc8d8, 0x9a5a70, CT_M_CHEMICAL, 0, V, "potash", "coal_tar")
+    ct_c(mut c, "voltaic_pile", "Voltaic Pile", CT_F_DEVICE, 0xc08a5a, 0xe0b080, 0x6a4a30, CT_M_COPPER, CT_T_ELECTRIC, V, "copper_plate", "iron_plate")
+    ct_c(mut c, "stained_glass", "Stained Glass", CT_F_PANE, 0xd8506a, 0xf890a8, 0x8a2a40, CT_M_GLASS, 0, V, "window_pane", "red_ochre")
+    ct_set_hue(mut c, CT_H_RED)
+    ct_c(mut c, "pulp", "Paper Pulp", CT_F_POWDER, 0xe4dcc4, 0xf8f4e4, 0xa09a80, CT_M_PAPER, 0, V, "cotton", "potash")
+    ct_c(mut c, "paper", "Paper", CT_F_PLATE, 0xece4cc, 0xfffdf2, 0xb0a684, CT_M_PAPER, 0, P, "pulp", "")
+    ct_canon(mut c)
+
+    // Paper and print.
+    ct_c(mut c, "newspaper", "Newspaper", CT_F_PLATE, 0xe8e4d8, 0xffffff, 0x6a6a7a, CT_M_PAPER, CT_T_WRITTEN, A, "paper", "ink")
+    ct_c(mut c, "ledger", "Ledger", CT_F_BLOCK, 0x9a5a3a, 0xc88a5a, 0x5a3020, CT_M_PAPER, 0, A, "paper", "cloth")
+    ct_c(mut c, "book", "Book", CT_F_BLOCK, 0xb04a3a, 0xd87a5a, 0x6a2a20, CT_M_PAPER, CT_T_WRITTEN, A, "ledger", "ink")
+    ct_c(mut c, "printing_press", "Printing Press", CT_F_DEVICE, 0x5a6a8a, 0x9aaac8, 0x2e3a50, CT_M_IRON, CT_T_WRITTEN, A, "screw", "iron_plate")
+
+    // Light, optics and time.
+    ct_c(mut c, "oil_lamp", "Oil Lamp", CT_F_LAMP, 0xe8c860, 0xfff0a0, 0x8a6a2a, CT_M_GLASS, 0, A, "glass_bottle", "cloth")
+    ct_c(mut c, "lantern", "Lantern", CT_F_LAMP, 0x8f9bab, 0xffd870, 0x5a6474, CT_M_IRON, 0, A, "oil_lamp", "iron_plate")
+    ct_c(mut c, "davy_lamp", "Davy Lamp", CT_F_LAMP, 0xd8b040, 0xfff0a0, 0x8a6a20, CT_M_BRASS, CT_T_FINE, A, "oil_lamp", "wire_mesh")
+    ct_c(mut c, "spectacles", "Spectacles", CT_F_INSTRUMENT, 0x9ab4d0, 0xe0f4ff, 0x4a5a74, CT_M_STEEL, CT_T_OPTICAL, A, "lens", "steel_wire")
+    ct_c(mut c, "telescope", "Telescope", CT_F_INSTRUMENT, 0xd8b040, 0xb0e8ff, 0x8a6a20, CT_M_BRASS, CT_T_OPTICAL | CT_T_HOLLOW, A, "brass_tube", "lens")
+    ct_c(mut c, "microscope", "Microscope", CT_F_INSTRUMENT, 0xe0bc50, 0xc0f0ff, 0x7a5a1a, CT_M_BRASS, CT_T_OPTICAL | CT_T_HOLLOW | CT_T_FINE, A, "telescope", "brass_plate")
+    ct_c(mut c, "camera", "Camera", CT_F_DEVICE, 0x9a6a3a, 0xb0e8ff, 0x5a3a1e, CT_M_WOOD, CT_T_OPTICAL, A, "lens", "crate")
+    ct_c(mut c, "daguerreotype", "Daguerreotype", CT_F_PLATE, 0xc0a080, 0xf0e0c8, 0x6a5038, CT_M_COPPER, CT_T_WRITTEN | CT_T_OPTICAL, A, "camera", "copper_plate")
+    ct_c(mut c, "clockwork", "Clockwork", CT_F_DEVICE, 0xd8b040, 0xf8dc80, 0x6a5a3a, CT_M_BRASS, CT_T_GEARED | CT_T_WOUND, A, "gear", "mainspring")
+    ct_c(mut c, "clock", "Clock", CT_F_CLOCK, 0xa86a3a, 0xf0e0b0, 0x5a3a1e, CT_M_WOOD, 0, A, "clockwork", "plank")
+    ct_c(mut c, "pocket_watch", "Pocket Watch", CT_F_CLOCK, 0xe0c050, 0xfff4c0, 0x8a6a20, CT_M_BRASS, CT_T_FINE, A, "clockwork", "brass_plate")
+    ct_c(mut c, "chronometer", "Marine Chronometer", CT_F_CLOCK, 0xc89a50, 0xf8e8b0, 0x6a4a22, CT_M_BRASS, CT_T_FINE | CT_T_FLOATING, A, "pocket_watch", "crate")
+    ct_c(mut c, "music_box", "Music Box", CT_F_INSTRUMENT, 0xb07a4a, 0xf0d090, 0x5a3a1e, CT_M_WOOD, CT_T_MUSICAL | CT_T_WOUND, A, "clockwork", "steel_wire")
+    ct_c(mut c, "pianoforte", "Pianoforte", CT_F_INSTRUMENT, 0x8a5a3a, 0xf4f0e8, 0x4a2a18, CT_M_WOOD, CT_T_MUSICAL, A, "steel_wire", "plank")
+    ct_c(mut c, "difference_engine", "Difference Engine", CT_F_DEVICE, 0xd8b040, 0xf8e0a0, 0x6a5a3a, CT_M_BRASS, CT_T_GEARED | CT_T_FINE, A, "clockwork", "gearbox")
+    ct_c(mut c, "telegraph", "Telegraph", CT_F_DEVICE, 0xc08a5a, 0xffc078, 0x5a4a3a, CT_M_COPPER, CT_T_ELECTRIC | CT_T_WRITTEN, A, "electromagnet", "voltaic_pile")
+
+    // Getting about.
+    ct_c(mut c, "wooden_wheel", "Wooden Wheel", CT_F_WHEEL, 0xb87a3a, 0xe0b070, 0x6a4020, CT_M_WOOD, 0, L, "plank", "")
+    ct_canon(mut c)
+    ct_c(mut c, "iron_wheel", "Iron Wheel", CT_F_WHEEL, 0x8f9bab, 0xc9d3dd, 0x4a5464, CT_M_IRON, 0, A, "iron_plate", "iron_rod")
+    ct_canon(mut c)
+    ct_c(mut c, "hand_cart", "Hand Cart", CT_F_VEHICLE, 0xc08040, 0xe0b070, 0x6a4020, CT_M_WOOD, 0, A, "wooden_wheel", "crate")
+    ct_c(mut c, "goods_wagon", "Goods Wagon", CT_F_VEHICLE, 0xa86a3a, 0xc9d3dd, 0x5a3a1e, CT_M_WOOD, 0, A, "iron_wheel", "crate")
+    ct_c(mut c, "bicycle", "Bicycle", CT_F_VEHICLE, 0x5a8ac0, 0xc9d3dd, 0x2e4a70, CT_M_IRON, CT_T_GEARED, A, "wooden_wheel", "crankshaft")
+    ct_c(mut c, "railway_track", "Railway Track", CT_F_FRAME, 0x9aa4b4, 0xc08040, 0x4e5868, CT_M_IRON, 0, A, "iron_rail", "plank")
+    ct_c(mut c, "iron_bridge", "Iron Bridge", CT_F_FRAME, 0x8a7a7a, 0xc9b0a0, 0x4a3a3a, CT_M_IRON, 0, A, "railway_track", "brick_wall")
+    ct_c(mut c, "steam_carriage", "Steam Carriage", CT_F_VEHICLE, 0xb04a3a, 0xffb347, 0x5a2a20, CT_M_STEEL, CT_T_POWERED | CT_T_HOT, A, "steam_engine", "hand_cart")
+    ct_c(mut c, "rowing_boat", "Rowing Boat", CT_F_BOAT, 0xb87a3a, 0xe0b070, 0x6a4020, CT_M_WOOD, CT_T_PAIRED, A, "plank", "plank")
+    ct_c(mut c, "sailing_ship", "Sailing Ship", CT_F_BOAT, 0xa86a3a, 0xf2ead6, 0x5a3a1e, CT_M_WOOD, CT_T_WOVEN, A, "rowing_boat", "sail")
+    ct_c(mut c, "steamboat", "Steamboat", CT_F_BOAT, 0x3a4a6a, 0xe04a2a, 0x1e2a40, CT_M_IRON, CT_T_POWERED | CT_T_HOT, A, "steam_engine", "rowing_boat")
+    ct_c(mut c, "balloon", "Hot Air Balloon", CT_F_DEVICE, 0xd84a3a, 0xf0e0b0, 0x7a2a20, CT_M_COTTON, CT_T_FLOATING | CT_T_HOT | CT_T_BRIGHT, A, "tarpaulin", "oil_lamp")
+    ct_c(mut c, "umbrella", "Umbrella", CT_F_FRAME, 0x5a6a8a, 0x9aaac8, 0x2e3a50, CT_M_COTTON, CT_T_WOVEN, A, "tarpaulin", "iron_rod")
+
+    // Mills and works.
+    ct_c(mut c, "spinning_mule", "Spinning Mule", CT_F_DEVICE, 0xb07a4a, 0xe0c090, 0x5a3a1e, CT_M_WOOD, CT_T_WOVEN | CT_T_GEARED, A, "spinning_jenny", "crankshaft")
+    ct_c(mut c, "water_frame", "Water Frame", CT_F_DEVICE, 0x9a7a4a, 0x8ad8e8, 0x4a3a1e, CT_M_WOOD, CT_T_WOVEN | CT_T_WHEELED, A, "spinning_jenny", "wooden_wheel")
+    ct_c(mut c, "jacquard_loom", "Jacquard Loom", CT_F_DEVICE, 0x3ab0a0, 0xf0e8d0, 0x17665e, CT_M_IRON, CT_T_POWERED | CT_T_WOVEN | CT_T_WRITTEN, A, "power_loom", "paper")
+    ct_c(mut c, "cotton_gin", "Cotton Gin", CT_F_DEVICE, 0xb08050, 0xf0f0f0, 0x5a3a1e, CT_M_WOOD, CT_T_GEARED | CT_T_SHARP, A, "gear", "cotton")
+    ct_c(mut c, "sewing_machine", "Sewing Machine", CT_F_DEVICE, 0x4a4a5a, 0xe0c050, 0x24242e, CT_M_IRON, CT_T_GEARED | CT_T_SHARP, A, "needle", "gearbox")
+    ct_c(mut c, "steam_hammer", "Steam Hammer", CT_F_DEVICE, 0x6a7a8a, 0xffb347, 0x343c46, CT_M_IRON, CT_T_POWERED | CT_T_HOT, A, "steam_engine", "iron_ingot")
+    ct_c(mut c, "water_pump", "Water Pump", CT_F_DEVICE, 0x5f8fc0, 0x8ad8e8, 0x34557a, CT_M_STEEL, CT_T_HOLLOW, A, "piston", "steel_pipe")
+    ct_c(mut c, "iron_stove", "Iron Stove", CT_F_TANK, 0x6a7080, 0xe06a48, 0x34384a, CT_M_IRON, CT_T_HOT, A, "iron_plate", "brick")
+    ct_c(mut c, "hammer", "Hammer", CT_F_ROD, 0x8f9bab, 0xc08040, 0x5a6474, CT_M_IRON, 0, A, "iron_ingot", "plank")
+    ct_c(mut c, "axe", "Axe", CT_F_ROD, 0x6a9ac8, 0xc08040, 0x34557a, CT_M_STEEL, CT_T_SHARP, A, "steel_plate", "plank")
+    ct_c(mut c, "frock_coat", "Frock Coat", CT_F_GARMENT, 0x3a5ab0, 0x7aa0f0, 0x1e3a70, CT_M_COTTON, 0, A, "garment", "dyed_cloth")
+    ct_set_hue(mut c, CT_H_BLUE)
+
+    // Fire and noise.
+    ct_c(mut c, "fireworks", "Fireworks", CT_F_CRATE, 0xd84a6a, 0xffd870, 0x7a2a3a, CT_M_PAPER, CT_T_EXPLOSIVE | CT_T_BRIGHT, A, "gunpowder", "paper")
+    ct_c(mut c, "congreve_rocket", "Congreve Rocket", CT_F_PIPE, 0x8a5a4a, 0xffb347, 0x4a2a20, CT_M_STEEL, CT_T_EXPLOSIVE, A, "gunpowder", "steel_pipe")
+    ct_c(mut c, "lucifer_matches", "Lucifer Matches", CT_F_CRATE, 0xd8b070, 0xe84a3a, 0x7a5a30, CT_M_WOOD, CT_T_HOT, A, "saltpetre", "plank")
+
+    // Second ways to known things.
+    ct_alt(mut c, F, "plank", "", "charcoal")
+    ct_alt(mut c, F, "iron_plate", "", "iron_ingot")
+    ct_alt(mut c, F, "copper_plate", "", "copper_ingot")
+    ct_alt(mut c, F, "window_pane", "", "glass")
+}

@@ -1,0 +1,686 @@
+/// Economy: every command, error code, query and rule.
+namespace pix
+
+priv fn et_steps(mut e: Economy, mut c: Catalog, n: u64) {
+    for _ in 0..n { e.step(mut c) }
+}
+
+priv fn et_ix(c: Catalog, id: str) -> u32 { c.by_key(Catalog.key_of(id)) }
+
+priv fn et_count(e: Economy, ev: i32) -> u64 {
+    let n: u64 = 0
+    for k in 0..e.events.len() / 6 {
+        if e.events[k * 6] == ev { n += 1 }
+    }
+    n
+}
+
+/// Arg `a` of the last event of type `ev`, or -1.
+priv fn et_last(e: Economy, ev: i32, arg: u64) -> i32 {
+    let v: i32 = -1
+    for k in 0..e.events.len() / 6 {
+        if e.events[k * 6] == ev { v = e.events[k * 6 + arg] }
+    }
+    v
+}
+
+priv fn et_json_ok(out: std.bytes.Bytes) -> bool { (try std.json.Value.parse_bytes(out.view_of())).is_ok() }
+
+priv fn et_rich(mut e: Economy, mut c: Catalog) { let _ = e.command(mut c, 30, 1_000_000, 0, 0, 0) }
+
+/// Makes and patents `n` new items, curated first, then inventions.
+priv fn et_patent_many(mut e: Economy, mut c: Catalog, n: u64) {
+    et_rich(mut e, mut c)
+    let want = e.own.len() + n
+    let i: u32 = RAW_COUNT
+    while e.own.len() < want && i < c.len() {
+        e.produced_at(c, i, 0, 0)
+        let _ = e.command(mut c, 20, i.to_i32(), 0, 0, 0)
+        i += 1
+    }
+    let a: u32 = RAW_COUNT + 1
+    let guard: u32 = 0
+    while e.own.len() < want && guard < 5000 {
+        guard += 1
+        let m = K_FURNACE + guard % 6
+        let b = if Catalog.inputs(m) == 2 { (a + guard) % c.len() } else { NONE }
+        let x = c.craft(m, a % c.len(), b)
+        ec_grow(mut e, c.len())
+        e.produced_at(c, x, 0, 0)
+        let _ = e.command(mut c, 20, x.to_i32(), 0, 0, 0)
+        a += 1
+    }
+}
+
+priv fn et_deliver(mut e: Economy, c: Catalog, item: u32, n: u64) {
+    for _ in 0..n { e.delivered(c, item, false) }
+}
+
+test "a new economy: 400 money, four start kinds, costs and the steam engine need" {
+    let c = Catalog.new()
+    let e = Economy.new(3)
+    assert e.money() == 400
+    for k in 1..KIND_COUNT {
+        let start = k == K_BELT || k == K_EXTRACTOR || k == K_FURNACE || k == K_DEPOT
+        assert e.unlocked(k) == start
+        assert Economy.cost(k) > 0
+    }
+    assert !e.unlocked(0) && !e.unlocked(99)
+    assert Economy.cost(K_BELT) == 2 && Economy.cost(K_EXTRACTOR) == 15
+    assert Economy.cost(K_FURNACE) >= 30 && Economy.cost(K_LATHE) <= 60
+    assert Economy.cost(K_RAIL) > Economy.cost(K_DEPOT) && Economy.cost(K_HALL) >= 1000
+    assert Economy.needs_item(c, K_DRIVE) == et_ix(c, "steam_engine")
+    assert Economy.needs_item(c, K_HALL) == NONE && Economy.needs_item(c, K_FURNACE) == NONE
+    let out = std.bytes.Bytes.new()
+    e.kinds_json(c, mut out)
+    assert et_json_ok(out)
+    let v = std.json.Value.parse_bytes(out.view_of())?
+    assert v.at(15)?.get("name")? == std.json.Value.Str("Exhibition Hall")
+}
+
+test "spend, refund, take, crates and the sim's getters" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    assert e.spend(100) && e.money() == 300
+    assert !e.spend(301) && e.money() == 300
+    e.refund(50)
+    assert e.money() == 350
+    ec_grow(mut e, c.len())
+    assert !e.take(9, 1)
+    e.store(c, 9, 3)
+    assert e.stock(9) == 3 && e.take(9, 2) && e.stock(9) == 1
+    assert !e.uncrate(K_PRESS)
+    e.crate(K_PRESS)
+    assert e.crated(K_PRESS) == 1 && e.uncrate(K_PRESS) && e.crated(K_PRESS) == 0
+    e.crate(0)
+    e.crate(999)
+    assert e.crated(999) == 0
+    e.unlock_all()
+    assert e.unlocked(K_HALL) && e.unlocked(K_VAT)
+}
+
+test "a sale lowers demand, the family shares part of it, and demand recovers in minutes" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    et_steps(mut e, mut c, 1)
+    // Two products of one family, and one of another family.
+    let plate = NONE
+    let rod = NONE
+    for i in RAW_COUNT..c.len() {
+        if rod != NONE { break }
+        if c.item(i).scrap { continue }
+        for j in i + 1..c.len() {
+            if !c.item(j).scrap && c.item(j).family == c.item(i).family {
+                plate = i
+                rod = j
+                break
+            }
+        }
+    }
+    assert rod != NONE
+    let other = NONE
+    for i in RAW_COUNT..c.len() {
+        if other == NONE && !c.item(i).scrap && c.item(i).family % 256 != c.item(plate).family % 256 { other = i }
+    }
+    assert other != NONE
+    let o0 = ec_net_milli(e, c, other, false)
+    let p0 = ec_net_milli(e, c, plate, false)
+    let r0 = ec_net_milli(e, c, rod, false)
+    assert p0 == c.item(plate).value * 1000
+    et_deliver(mut e, c, plate, 20)
+    let p1 = ec_net_milli(e, c, plate, false)
+    let r1 = ec_net_milli(e, c, rod, false)
+    assert p1 < p0 * 75 / 100
+    assert r1 < r0 && r1 > r0 * 90 / 100
+    assert ec_net_milli(e, c, other, false) == o0
+    // Demand itself (a rival may patent the item meanwhile, which changes the net price).
+    let d1 = ec_demand_eff(e, c, plate)
+    et_steps(mut e, mut c, 20 * 60)
+    assert ec_demand_eff(e, c, plate) > d1
+    et_steps(mut e, mut c, 20 * 60 * 6)
+    assert ec_demand_eff(e, c, plate) >= 970_000
+}
+
+test "one product sold at high volume settles at 35-45% of its base price" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let gear = et_ix(c, "gear")
+    for t in 0..20 * 60 * 10u64 {
+        e.step(mut c)
+        if t % 7 == 0 { e.delivered(c, gear, false) }
+    }
+    let share = ec_net_milli(e, c, gear, false) * 100 / (c.item(gear).value * 1000)
+    assert share >= 35 && share <= 45
+}
+
+test "rail depots pay a quarter more" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    ec_grow(mut e, c.len())
+    let rod = et_ix(c, "iron_rod")
+    assert ec_price_milli(e, c, rod, true) == ec_price_milli(e, c, rod, false) * 125 / 100
+}
+
+test "depot arrivals sell at once, keep stores them, the cap sells the rest" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let plate = et_ix(c, "iron_plate")
+    e.delivered(c, plate, false)
+    assert e.money() > 400 && e.stock(plate) == 0
+    assert e.command(mut c, 22, plate.to_i32(), 1, 0, 0) == 0
+    for _ in 0..KEEP_CAP + 5 { e.delivered(c, plate, false) }
+    assert e.stock(plate) == KEEP_CAP
+    let before = e.money()
+    assert e.command(mut c, 23, plate.to_i32(), 10, 0, 0) > 0
+    assert e.stock(plate) == KEEP_CAP - 10 && e.money() > before
+    assert e.command(mut c, 23, plate.to_i32(), -1, 0, 0) > 0
+    assert e.stock(plate) == 0
+    assert e.command(mut c, 23, plate.to_i32(), -1, 0, 0) == ERR_MISSING
+    assert e.command(mut c, 23, plate.to_i32(), 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 23, plate.to_i32(), -2, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 22, plate.to_i32(), 2, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 22, -5, 1, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 22, plate.to_i32(), 0, 0, 0) == 0
+    e.delivered(c, plate, false)
+    assert e.stock(plate) == 0
+}
+
+test "charter deliveries count while active and are paid; kept items still go to the charter" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    et_steps(mut e, mut c, 1)
+    let ingot = et_ix(c, "iron_ingot")
+    let _ = e.command(mut c, 22, ingot.to_i32(), 1, 0, 0)
+    et_deliver(mut e, c, ingot, 4)
+    assert e.goal_have[0] == 4 && e.stock(ingot) == 0 && e.money() > 400
+    et_deliver(mut e, c, ingot, 6)
+    et_steps(mut e, mut c, 1)
+    assert e.charter == 2 && et_last(e, EV_CHARTER, 1) == 1
+    assert e.unlocked(K_PRESS) && e.unlocked(K_LATHE)
+    et_deliver(mut e, c, ingot, 3)
+    assert e.stock(ingot) == 3
+}
+
+test "the first production is an invention with its place; raw and scrap are not" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    e.produced_at(c, 9, 12, 34)
+    e.produced_at(c, 9, 1, 1)
+    e.produced(c, 0)
+    e.produced(c, Catalog.scrap())
+    e.produced(c, 99_999)
+    assert et_count(e, EV_INVENTION) == 1
+    assert et_last(e, EV_INVENTION, 2) == 12 && et_last(e, EV_INVENTION, 3) == 34
+    assert e.inventions.len() == 1
+    assert et_count(e, EV_PRODUCED) >= 2
+    assert e.patentable(c, 9) && !e.patentable(c, 0) && !e.patentable(c, Catalog.scrap()) && !e.patentable(c, 10)
+    assert !e.patentable(c, 99_999)
+}
+
+test "patent: fee, +50% price, event, and every refusal" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    ec_grow(mut e, c.len())
+    let plate = et_ix(c, "iron_plate")
+    assert e.command(mut c, 20, -1, 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 20, 1_000_000, 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 20, 0, 0, 0, 0) == ERR_FORBIDDEN
+    assert e.command(mut c, 20, Catalog.scrap().to_i32(), 0, 0, 0) == ERR_FORBIDDEN
+    assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == ERR_MISSING
+    e.produced(c, plate)
+    let _ = e.command(mut c, 30, -1_000_000, 0, 0, 0)
+    assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == ERR_MONEY
+    let _ = e.command(mut c, 30, 400, 0, 0, 0)
+    let base = ec_net_milli(e, c, plate, false)
+    let fee = ec_patent_fee(c, plate)
+    assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == fee.to_i32()
+    assert e.money() == 400 - fee && ec_owner(e, plate) == 1
+    assert et_last(e, EV_PATENTED, 1) == plate.to_i32()
+    assert ec_net_milli(e, c, plate, false) == base * 150 / 100
+    assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == ERR_ALREADY
+    assert !e.patentable(c, plate)
+}
+
+test "a rival's patent takes 30% until you buy the licence; world licence and world inventor" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    ec_grow(mut e, c.len())
+    let rod = et_ix(c, "iron_rod")
+    let full = ec_net_milli(e, c, rod, false)
+    assert e.command(mut c, 21, rod.to_i32(), 0, 0, 0) == ERR_FORBIDDEN
+    e.owner[rod.to_u64()] = 3
+    assert ec_net_milli(e, c, rod, false) == full * 70 / 100
+    assert e.command(mut c, 20, rod.to_i32(), 0, 0, 0) == ERR_FORBIDDEN
+    let _ = e.command(mut c, 30, -1_000_000, 0, 0, 0)
+    assert e.command(mut c, 21, rod.to_i32(), 0, 0, 0) == ERR_MONEY
+    let _ = e.command(mut c, 30, 100_000, 0, 0, 0)
+    assert e.command(mut c, 21, rod.to_i32(), 0, 0, 0) == ec_license_cost(c, rod).to_i32()
+    assert ec_net_milli(e, c, rod, false) == full
+    assert e.command(mut c, 21, rod.to_i32(), 0, 0, 0) == ERR_ALREADY
+    assert e.command(mut c, 21, -3, 0, 0, 0) == ERR_ARGUMENT
+    let plate = et_ix(c, "iron_plate")
+    e.owner[plate.to_u64()] = 2
+    assert e.command(mut c, 37, plate.to_i32(), 2, 0, 0) == 0
+    assert ec_net_milli(e, c, plate, false) == c.item(plate).value * 1000 * 150 / 100
+    let gear = et_ix(c, "gear")
+    assert e.command(mut c, 37, gear.to_i32(), 1, 0, 0) == 0
+    assert ec_net_milli(e, c, gear, false) == c.item(gear).value * 1000 * 110 / 100
+    assert e.command(mut c, 37, gear.to_i32(), 0, 0, 0) == 0
+    assert ec_net_milli(e, c, gear, false) == c.item(gear).value * 1000
+    assert e.command(mut c, 37, gear.to_i32(), 3, 0, 0) == ERR_ARGUMENT
+}
+
+test "a prompt filing wins the race against a rival" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let copper = et_ix(c, "copper_ingot")
+    et_steps(mut e, mut c, 20 * 200)
+    assert e.rivals[0].target == copper
+    assert e.rivals[0].progress > 5000
+    e.produced(c, copper)
+    et_steps(mut e, mut c, 20 * 110)
+    assert ec_owner(e, copper) == 0
+    assert e.command(mut c, 20, copper.to_i32(), 0, 0, 0) > 0
+    assert ec_owner(e, copper) == 1
+    et_steps(mut e, mut c, 20)
+    assert e.rivals[0].target != copper
+}
+
+test "a player who waits loses the race and pays the rival" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let copper = et_ix(c, "copper_ingot")
+    et_steps(mut e, mut c, 20 * 30)
+    e.produced(c, copper)
+    et_steps(mut e, mut c, 20 * 400)
+    assert ec_owner(e, copper) == 2
+    assert e.rivals[0].patents == 1
+    let found = false
+    for k in 0..e.events.len() / 6 {
+        if e.events[k * 6] == EV_RIVAL_PATENT && e.events[k * 6 + 1] == 2 && e.events[k * 6 + 2] == copper.to_i32() { found = true }
+    }
+    assert found
+    e.delivered(c, copper, false)
+    assert e.royalties_out > 0
+    assert et_count(e, EV_RIVAL_PROGRESS) >= 4
+    assert e.command(mut c, 20, copper.to_i32(), 0, 0, 0) == ERR_FORBIDDEN
+}
+
+test "rivals never chase what the active charter requires, and pay royalties on your patents" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let ingot = et_ix(c, "iron_ingot")
+    et_steps(mut e, mut c, 20 * 120)
+    for r in e.rivals { assert r.target != ingot }
+    let plate = et_ix(c, "iron_plate")
+    e.produced(c, plate)
+    let _ = e.command(mut c, 20, plate.to_i32(), 0, 0, 0)
+    let before = e.royalties_in
+    et_steps(mut e, mut c, 20 * 60)
+    assert e.royalties_in > before
+    let hud: [f64; 12] = [0.0; 12]
+    e.hud(mut hud)
+    assert hud[7] > 0.0
+}
+
+test "contracts: offers for things you made, accept, finish, expire, decline" {
+    let c = Catalog.new()
+    let e = Economy.new(5)
+    assert e.command(mut c, 24, 0, 0, 0, 0) == ERR_NOTHING
+    assert e.command(mut c, 24, 3, 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 25, -1, 0, 0, 0) == ERR_ARGUMENT
+    et_steps(mut e, mut c, 20 * 30)
+    assert et_count(e, EV_CONTRACT_NEW) == 0
+    let plate = et_ix(c, "iron_plate")
+    e.produced(c, plate)
+    et_steps(mut e, mut c, 20 * 60)
+    assert et_count(e, EV_CONTRACT_NEW) >= 1
+    let s = et_last(e, EV_CONTRACT_NEW, 1)
+    let ct = e.contracts[s.to_u64()]
+    assert ct.item == plate && ct.need >= 10 && ct.need <= 40
+    let unit_x100 = ct.unit / 10 / c.item(plate).value
+    assert unit_x100 >= 160 && unit_x100 <= 220
+    assert ct.until - e.tick >= 20 * 60 * 5 && ct.until - e.tick <= 20 * 60 * 10
+    assert e.command(mut c, 24, s, 0, 0, 0) == 0
+    assert e.command(mut c, 24, s, 0, 0, 0) == ERR_ALREADY
+    let before = e.money()
+    let pay = ct.unit * ct.need.to_u64() / 1000
+    et_deliver(mut e, c, plate, ct.need.to_u64())
+    assert et_last(e, EV_CONTRACT_DONE, 1) == s && et_last(e, EV_CONTRACT_DONE, 2) == pay.to_i32()
+    assert e.money() + 1 >= before + pay
+    assert e.contracts[s.to_u64()].item == NONE
+    // The other offers lapse if nobody accepts them.
+    et_steps(mut e, mut c, 20 * 60 * 14)
+    assert et_count(e, EV_CONTRACT_LOST) >= 1
+    let open = e.contracts[0].item != NONE || e.contracts[1].item != NONE || e.contracts[2].item != NONE
+    if open {
+        let k: i32 = if e.contracts[0].item != NONE { 0 } else if e.contracts[1].item != NONE { 1 } else { 2 }
+        assert e.command(mut c, 25, k, 0, 0, 0) == 0
+        assert e.contracts[k.to_u64()].item == NONE
+        assert e.command(mut c, 25, k, 0, 0, 0) == ERR_NOTHING
+    }
+}
+
+test "every charter completes, pays and unlocks" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    et_steps(mut e, mut c, 1)
+    let patents: [u64; 8] = [0, 1, 3, 6, 10, 15, 20, 0]
+    for n in 1..8u32 {
+        assert e.charter == n
+        let need = patents[(n - 1).to_u64()]
+        if e.own.len() < need { et_patent_many(mut e, mut c, need - e.own.len()) }
+        for g in 0..3u32 {
+            let (kind, _, k) = ec_goal(n, g)
+            if kind == GOAL_ITEM {
+                assert e.goal_item[g.to_u64()] != NONE
+                et_deliver(mut e, c, e.goal_item[g.to_u64()], k.to_u64())
+            }
+        }
+        let money = e.money()
+        et_steps(mut e, mut c, 1)
+        assert e.charter == n + 1
+        assert et_last(e, EV_CHARTER, 1) == n.to_i32()
+        assert e.money() >= money + ec_charter_bonus(n)
+        assert (e.unlocks & ec_charter_unlocks(n)) == ec_charter_unlocks(n)
+        e.events.clear()
+    }
+    assert e.unlocked(K_HALL) && e.charter == 8
+    let out = std.bytes.Bytes.new()
+    e.query(c, 23, 0, mut out)
+    assert et_json_ok(out)
+}
+
+test "the jury: refused until ready, lost, then won after the wait with better exhibits" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    assert e.command(mut c, 26, 0, 0, 0, 0) == ERR_LOCKED
+    e.charter = 8
+    et_steps(mut e, mut c, 1)
+    assert e.command(mut c, 26, 0, 0, 0, 0) == ERR_MISSING
+    et_patent_many(mut e, mut c, 24)
+    // Five plain exhibits.
+    for k in 0..5u64 { assert e.exhibit(c, e.own[k]) }
+    assert !e.exhibit(c, e.own[6])
+    assert !e.exhibit(c, e.own[0])
+    assert !e.exhibit(c, 0)
+    let weak = ec_exhibit_score(e, c)
+    et_steps(mut e, mut c, 20 * 60 * 5)
+    assert weak <= ec_best_rival_score(e)
+    assert e.command(mut c, 26, 0, 0, 0, 0) == 0
+    assert et_last(e, EV_JURY_LOST, 1) == weak.to_i32()
+    assert et_last(e, EV_JURY_LOST, 2) == ec_best_rival_score(e).to_i32()
+    assert e.command(mut c, 26, 0, 0, 0, 0) == ERR_FORBIDDEN
+    // Swap in the strongest patents.
+    assert e.command(mut c, 27, 5, 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 27, -1, 0, 0, 0) == ERR_ARGUMENT
+    for _ in 0..5 { assert e.command(mut c, 27, 0, 0, 0, 0) == 0 }
+    assert e.command(mut c, 27, 0, 0, 0, 0) == ERR_NOTHING
+    let ranked: Vec<u32> = []
+    for _ in 0..5 {
+        let best = NONE
+        for i in e.own {
+            if !ranked.contains(i) && (best == NONE || ec_exhibit_points(c, i) > ec_exhibit_points(c, best)) { best = i }
+        }
+        ranked.push(best)
+    }
+    for i in ranked { assert e.exhibit(c, i) }
+    et_steps(mut e, mut c, JURY_COOLDOWN)
+    let out = std.bytes.Bytes.new()
+    e.query(c, 26, 0, mut out)
+    assert et_json_ok(out)
+    assert ec_exhibit_score(e, c) > ec_best_rival_score(e)
+    assert e.command(mut c, 26, 0, 0, 0, 0) == 1
+    assert e.won && e.charter == 9
+    assert et_count(e, EV_WON) == 1 && et_last(e, EV_CHARTER, 1) == 8
+    assert e.command(mut c, 26, 0, 0, 0, 0) == ERR_ALREADY
+    let hud: [f64; 12] = [0.0; 12]
+    e.hud(mut hud)
+    assert hud[11] == 1.0 && hud[4] == 9.0 && hud[5] == 1.0
+}
+
+test "no dead end: broke, nothing built, empty warehouse brings an investor" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let _ = e.command(mut c, 30, -1_000_000, 0, 0, 0)
+    assert e.money() == 0
+    e.asset_value(5000)
+    et_steps(mut e, mut c, 40)
+    assert e.money() == 0 && et_count(e, EC_EV_INVESTOR) == 0
+    e.asset_value(0)
+    et_steps(mut e, mut c, 40)
+    assert e.money() >= MIN_LINE
+    assert et_count(e, EC_EV_INVESTOR) == 1 && et_last(e, EC_EV_INVESTOR, 1) == INVESTOR_TARGET.to_i32()
+    et_steps(mut e, mut c, 200)
+    assert et_count(e, EC_EV_INVESTOR) == 1
+}
+
+test "trade commands 30..35 and 37" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    assert e.command(mut c, 30, 100, 0, 0, 0) == 500
+    assert e.command(mut c, 30, -10_000, 0, 0, 0) == 0
+    assert e.command(mut c, 30, std.i32.MIN, 0, 0, 0) == 0
+    assert e.command(mut c, 30, std.i32.MAX, 0, 0, 0) == std.i32.MAX
+    let plate = et_ix(c, "iron_plate")
+    assert e.command(mut c, 31, plate.to_i32(), 1, 0, 0) == ERR_MISSING
+    assert e.command(mut c, 32, plate.to_i32(), 250, 0, 0) == 250
+    assert e.stock(plate) == 250
+    assert e.command(mut c, 31, plate.to_i32(), 251, 0, 0) == ERR_MISSING
+    assert e.stock(plate) == 250
+    assert e.command(mut c, 31, plate.to_i32(), 50, 0, 0) == 50 && e.stock(plate) == 200
+    assert e.command(mut c, 31, plate.to_i32(), 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 32, plate.to_i32(), -1, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 32, -1, 5, 0, 0) == ERR_ARGUMENT
+    let n = c.len()
+    let x = e.command(mut c, 33, K_PRESS.to_i32(), et_ix(c, "iron_rod").to_i32(), -1, 0)
+    assert x >= 0 && x.to_u32() < c.len()
+    assert e.inventions.len() == 0 && et_count(e, EV_INVENTION) == 0
+    assert c.len() >= n
+    assert e.command(mut c, 33, K_ASSEMBLER.to_i32(), 9, -1, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 33, K_PRESS.to_i32(), 9, 10, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 33, K_DEPOT.to_i32(), 9, -1, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 33, K_ASSEMBLER.to_i32(), 9, 10, 0) >= 0
+    assert e.command(mut c, 33, K_FURNACE.to_i32(), 99_999, -1, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 34, K_LOOM.to_i32(), 3, 0, 0) == 3
+    assert e.command(mut c, 35, K_LOOM.to_i32(), 4, 0, 0) == ERR_MISSING
+    assert e.crated(K_LOOM) == 3
+    assert e.command(mut c, 35, K_LOOM.to_i32(), 2, 0, 0) == 1
+    assert e.command(mut c, 34, 0, 1, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 34, 17, 1, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 34, K_LOOM.to_i32(), -1, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 35, K_LOOM.to_i32(), 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 34, K_LOOM.to_i32(), std.i32.MAX, 0, 0) == 1_000_000
+    assert e.command(mut c, 36, 0, 0, 0, 0) == ERR_ARGUMENT
+    assert e.command(mut c, 99, 0, 0, 0, 0) == ERR_ARGUMENT
+}
+
+test "hud fields 0 and 2..11" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    e.produced(c, 9)
+    e.produced(c, 10)
+    let _ = e.command(mut c, 20, 9, 0, 0, 0)
+    let _ = e.command(mut c, 32, 9, 7, 0, 0)
+    let hud: [f64; 14] = [-1.0; 14]
+    e.hud(mut hud)
+    assert hud[0] == e.money().to_f64()
+    assert hud[1] == -1.0 && hud[12] == -1.0 && hud[13] == -1.0
+    assert hud[2] == 2.0 && hud[3] == 1.0 && hud[4] == 1.0
+    assert hud[8] == 7.0 && hud[10] == 1.0 && hud[11] == 0.0
+    assert hud[9] == e.unlocks.to_f64()
+    let small: [f64; 3] = [0.0; 3]
+    e.hud(mut small)
+    assert small[2] == 2.0
+    let none: [f64; 0] = []
+    e.hud(mut none)
+}
+
+test "income series keeps sixty minutes at most" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    let plate = et_ix(c, "iron_plate")
+    for t in 0..20 * 60 * 63u64 {
+        e.step(mut c)
+        if t % 40 == 0 { e.delivered(c, plate, false) }
+    }
+    assert e.series.len() == 60
+    assert e.series[59] > 0
+    let hud: [f64; 12] = [0.0; 12]
+    e.hud(mut hud)
+    assert hud[6] > 0.0
+    let out = std.bytes.Bytes.new()
+    e.query(c, 27, 0, mut out)
+    assert et_json_ok(out)
+}
+
+test "events stay bounded, sales merge per item per 10 ticks, inventions survive" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
+    e.produced(c, 9)
+    et_steps(mut e, mut c, 9)
+    let plate = et_ix(c, "iron_plate")
+    for _ in 0..25 { e.delivered(c, plate, false) }
+    e.step(mut c)
+    assert et_count(e, EV_SOLD) == 1
+    for k in 0..5000i32 { e.emit(EV_SOLD, k, 1, 0, 0, 0) }
+    for k in 0..5000i32 { e.emit(EV_RIVAL_PROGRESS, k, 1, 0, 0, 0) }
+    assert e.events.len() <= EVENT_CAP * 6
+    assert et_count(e, EV_INVENTION) == 1
+    assert et_count(e, EV_SOLD) == 0
+}
+
+test "every query answers valid JSON, for any argument" {
+    let c = Catalog.new()
+    let e = Economy.new(9)
+    et_patent_many(mut e, mut c, 5)
+    e.produced(c, 13)
+    et_steps(mut e, mut c, 20 * 120)
+    let args: [i32; 7] = [std.i32.MIN, -1, 0, 9, 13, 30, std.i32.MAX]
+    for w in 0..40u32 {
+        for a in args {
+            let out = std.bytes.Bytes.new()
+            e.query(c, w, a, mut out)
+            assert et_json_ok(out)
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    e.query(c, 20, 13, mut out)
+    let v = std.json.Value.parse_bytes(out.view_of())?
+    assert v.get("made")? == std.json.Value.Bool(true)
+    let w = std.bytes.Bytes.new()
+    e.query(c, 24, 0, mut w)
+    assert et_json_ok(w)
+}
+
+test "extreme arguments never trap" {
+    let c = Catalog.new()
+    let e = Economy.new(0)
+    let xs: [i32; 8] = [std.i32.MIN, -2, -1, 0, 1, 7, 100_000, std.i32.MAX]
+    for op in 0..64u32 {
+        for a in xs {
+            for b in xs {
+                let _ = e.command(mut c, op, a, b, a, b)
+            }
+        }
+    }
+    let _ = e.command(mut c, std.u32.MAX, 0, 0, 0, 0)
+    e.produced(c, NONE)
+    e.delivered(c, NONE, true)
+    e.store(c, NONE, 5)
+    assert !e.exhibit(c, NONE)
+    assert !e.take(NONE, 1)
+    assert !e.uncrate(NONE)
+    assert Economy.cost(NONE) == 0
+    et_steps(mut e, mut c, 100)
+    assert e.money() <= std.u64.MAX
+}
+
+test "save round trip is exact" {
+    let c = Catalog.new()
+    let e = Economy.new(4)
+    et_patent_many(mut e, mut c, 4)
+    let plate = et_ix(c, "iron_plate")
+    let _ = e.command(mut c, 22, plate.to_i32(), 1, 0, 0)
+    for t in 0..20 * 60 * 3u64 {
+        e.step(mut c)
+        if t % 30 == 0 { e.delivered(c, plate, false) }
+    }
+    let _ = e.exhibit(c, e.own[0])
+    let a = std.bytes.Bytes.new()
+    e.write(mut a)
+    let r = Reader.new(a.view_of().to_vec())
+    let .Some(f) = Economy.read(mut r) else {
+        assert false
+        return
+    }
+    let b = std.bytes.Bytes.new()
+    f.write(mut b)
+    assert a.view_of() == b.view_of()
+    assert f.money() == e.money() && f.stock(plate) == e.stock(plate) && f.charter == e.charter
+    // The loaded game goes on exactly like the original.
+    let g = f
+    for _ in 0..2000 {
+        e.step(mut c)
+        g.step(mut c)
+    }
+    assert g.money() == e.money() && g.rivals[0].progress == e.rivals[0].progress
+}
+
+test "a damaged save is refused, never trusted, never a trap" {
+    let c = Catalog.new()
+    let e = Economy.new(4)
+    et_patent_many(mut e, mut c, 3)
+    et_steps(mut e, mut c, 20 * 90)
+    let a = std.bytes.Bytes.new()
+    e.write(mut a)
+    let full = a.view_of().to_vec()
+    for cut in 0..full.len() {
+        let r = Reader.new(full.view_of()[0..cut].to_vec())
+        assert Economy.read(mut r).is_none()
+    }
+    let flips: u64 = 0
+    for k in 0..full.len() {
+        let bad = full.clone()
+        bad[k] = bad[k] ^ 0xA5
+        let r = Reader.new(move bad)
+        if Economy.read(mut r) is .Some(x) {
+            let y = x
+            y.step(mut c)
+            let out = std.bytes.Bytes.new()
+            for w in 20..28u32 {
+                out.clear()
+                y.query(c, w, 0, mut out)
+                assert et_json_ok(out)
+            }
+            flips += 1
+        }
+    }
+    assert flips < full.len()
+    let r = Reader.new([1, 2, 3])
+    assert Economy.read(mut r).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn et_hot(mut e: Economy, mut c: Catalog, plate: u32) {
+    for t in 0..20 * 120u64 {
+        e.step(mut c)
+        if t % 5 == 0 { e.delivered(c, plate, false) }
+        if t % 7 == 0 { e.produced_at(c, plate, 1, 2) }
+        e.events.clear()
+    }
+}
+
+test "a tick allocates nothing after warm-up" {
+    let c = Catalog.new()
+    let e = Economy.new(2)
+    let plate = et_ix(c, "iron_plate")
+    e.produced(c, plate)
+    for t in 0..20 * 120u64 {
+        e.step(mut c)
+        if t % 5 == 0 { e.delivered(c, plate, false) }
+    }
+    e.events.clear()
+    et_hot(mut e, mut c, plate)
+    assert e.tick > 20 * 200
+}

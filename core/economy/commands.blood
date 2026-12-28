@@ -1,0 +1,346 @@
+/// Commands 20..37 (36 pack belongs to the sim) and queries 20..27.
+namespace pix
+
+pub fn ec_json_str(mut out: std.bytes.Bytes, s: str) { std.json.push_str_with(mut out, s, std.json.PutStrOptions {}) }
+
+pub fn ec_json_bool(mut out: std.bytes.Bytes, b: bool) { out.push_str(if b { "true" } else { "false" }) }
+
+/// Thousandths as a decimal number: 1234 -> 1.234.
+pub fn ec_json_milli(mut out: std.bytes.Bytes, milli: u64) {
+    out.push_u64(milli / 1000)
+    out.push_byte('.')
+    let f = milli % 1000
+    out.push_byte(('0' + (f / 100)).to_u8())
+    out.push_byte(('0' + (f / 10 % 10)).to_u8())
+    out.push_byte(('0' + (f % 10)).to_u8())
+}
+
+priv fn ec_json_hex(mut out: std.bytes.Bytes, x: u64) {
+    out.push_byte('"')
+    for k in 0..16u64 {
+        let d = (x >> ((15 - k) * 4)) & 15
+        let ch: u64 = if d < 10 { '0' + d } else { 'a' + d - 10 }
+        out.push_byte(ch.to_u8())
+    }
+    out.push_byte('"')
+}
+
+priv fn ec_key_u(mut out: std.bytes.Bytes, key: str, v: u64) {
+    out.push_str(key)
+    out.push_u64(v)
+}
+
+/// An item index from an argument, `NONE` when it names nothing in the catalog.
+pub fn ec_item_arg(c: Catalog, a: i32) -> u32 {
+    if a < 0 || a.to_u64() >= c.len().to_u64() { NONE } else { a.to_u32() }
+}
+
+pub fn Economy.command(mut e: Economy, mut c: Catalog, op: u32, a: i32, b: i32, cc: i32, d: i32) -> i32 {
+    ec_grow(mut e, c.len())
+    match op {
+        20 => ec_cmd_patent(mut e, c, ec_item_arg(c, a))
+        21 => ec_cmd_license(mut e, c, ec_item_arg(c, a))
+        22 => ec_cmd_keep(mut e, c, a, b)
+        23 => ec_cmd_sell(mut e, c, a, b)
+        24 => ec_cmd_accept(mut e, a)
+        25 => ec_cmd_decline(mut e, a)
+        26 => ec_cmd_judge(mut e, c)
+        27 => ec_cmd_withdraw_exhibit(mut e, a)
+        30 => ec_cmd_grant(mut e, a)
+        31 => ec_cmd_withdraw(mut e, c, a, b)
+        32 => ec_cmd_deposit(mut e, c, a, b)
+        33 => ec_cmd_learn(mut e, mut c, a, b, cc)
+        34 => ec_cmd_crate_add(mut e, a, b)
+        35 => ec_cmd_crate_take(mut e, a, b)
+        37 => ec_cmd_world(mut e, c, a, b)
+        _ => ERR_ARGUMENT
+    }
+}
+
+priv fn ec_cmd_keep(mut e: Economy, c: Catalog, a: i32, b: i32) -> i32 {
+    let item = ec_item_arg(c, a)
+    if item == NONE || b < 0 || b > 1 { return ERR_ARGUMENT }
+    ec_set_flag(mut e, item, F_KEEP, b == 1)
+    0
+}
+
+priv fn ec_cmd_sell(mut e: Economy, c: Catalog, a: i32, b: i32) -> i32 {
+    let item = ec_item_arg(c, a)
+    if item == NONE || b == 0 || b < -1 { return ERR_ARGUMENT }
+    let have = ec_stock(e, item)
+    if have == 0 { return ERR_MISSING }
+    let n = if b == -1 { have } else { std.num.min(have, b.to_u32()) }
+    ec_i32(ec_sell_stock(mut e, c, item, n))
+}
+
+priv fn ec_cmd_grant(mut e: Economy, a: i32) -> i32 {
+    if a >= 0 {
+        e.money = e.money.saturating_add(a.to_u64())
+    } else {
+        let take = (0 - a.to_i64()).to_u64()
+        e.money = if take > e.money { 0 } else { e.money - take }
+    }
+    ec_i32(e.money)
+}
+
+priv fn ec_cmd_withdraw(mut e: Economy, c: Catalog, a: i32, b: i32) -> i32 {
+    let item = ec_item_arg(c, a)
+    if item == NONE || b <= 0 { return ERR_ARGUMENT }
+    if ec_stock(e, item) < b.to_u32() { return ERR_MISSING }
+    e.stock[item.to_u64()] -= b.to_u32()
+    b
+}
+
+priv fn ec_cmd_deposit(mut e: Economy, c: Catalog, a: i32, b: i32) -> i32 {
+    let item = ec_item_arg(c, a)
+    if item == NONE || b <= 0 || item.to_u64() >= e.stock.len() { return ERR_ARGUMENT }
+    let s = e.stock[item.to_u64()].saturating_add(b.to_u32())
+    e.stock[item.to_u64()] = s
+    ec_i32(s.to_u64())
+}
+
+priv fn ec_cmd_learn(mut e: Economy, mut c: Catalog, m: i32, a: i32, b: i32) -> i32 {
+    if m < K_FURNACE.to_i32() || m > K_VAT.to_i32() { return ERR_ARGUMENT }
+    let machine = m.to_u32()
+    let ia = ec_item_arg(c, a)
+    let ib = if b == -1 { NONE } else { ec_item_arg(c, b) }
+    if ia == NONE || (b != -1 && ib == NONE) { return ERR_ARGUMENT }
+    let two = Catalog.inputs(machine) == 2
+    if two != (ib != NONE) { return ERR_ARGUMENT }
+    let out = c.craft(machine, ia, ib)
+    ec_grow(mut e, c.len())
+    if out == NONE { ERR_ARGUMENT } else { ec_i32(out.to_u64()) }
+}
+
+priv fn ec_cmd_crate_add(mut e: Economy, kind: i32, n: i32) -> i32 {
+    if kind < 1 || kind.to_u32() >= KIND_COUNT || n < 0 { return ERR_ARGUMENT }
+    let k = kind.to_u64()
+    e.crates[k] = std.num.min(e.crates[k].saturating_add(n.to_u32()), 1_000_000)
+    e.crates[k].to_i32()
+}
+
+priv fn ec_cmd_crate_take(mut e: Economy, kind: i32, n: i32) -> i32 {
+    if kind < 1 || kind.to_u32() >= KIND_COUNT || n <= 0 { return ERR_ARGUMENT }
+    let k = kind.to_u64()
+    if e.crates[k] < n.to_u32() { return ERR_MISSING }
+    e.crates[k] -= n.to_u32()
+    e.crates[k].to_i32()
+}
+
+priv fn ec_cmd_world(mut e: Economy, c: Catalog, a: i32, b: i32) -> i32 {
+    let item = ec_item_arg(c, a)
+    if item == NONE || b < 0 || b > 2 { return ERR_ARGUMENT }
+    ec_set_flag(mut e, item, F_WORLD_FIRST, b == 1)
+    ec_set_flag(mut e, item, F_WORLD_LICENSE, b == 2)
+    0
+}
+
+/// JSON answers for queries 20..27; `null` for anything else.
+pub fn Economy.query(e: Economy, c: Catalog, what: u32, arg: i32, mut out: std.bytes.Bytes) {
+    match what {
+        20 => ec_q_item(e, c, ec_item_arg(c, arg), mut out)
+        21 => ec_q_warehouse(e, c, mut out)
+        22 => ec_q_inventions(e, mut out)
+        23 => ec_q_charter(e, c, mut out)
+        24 => ec_q_contracts(e, mut out)
+        25 => ec_q_rivals(e, mut out)
+        26 => ec_q_exhibition(e, c, mut out)
+        27 => ec_q_stats(e, mut out)
+        _ => out.push_str("null")
+    }
+}
+
+priv fn ec_q_item(e: Economy, c: Catalog, i: u32, mut out: std.bytes.Bytes) {
+    if i == NONE {
+        out.push_str("null")
+        return
+    }
+    let it = c.item(i)
+    let f = ec_flag(e, i)
+    let o = ec_owner(e, i)
+    ec_key_u(mut out, "{\"i\":", i.to_u64())
+    out.push_str(",\"key\":")
+    ec_json_hex(mut out, it.key)
+    out.push_str(",\"name\":")
+    ec_json_str(mut out, it.name)
+    ec_key_u(mut out, ",\"shape\":", it.shape.to_u64())
+    ec_key_u(mut out, ",\"colors\":[", it.c0.to_u64())
+    ec_key_u(mut out, ",", it.c1.to_u64())
+    ec_key_u(mut out, ",", it.c2.to_u64())
+    ec_key_u(mut out, "],\"tier\":", it.tier.to_u64())
+    ec_key_u(mut out, ",\"value\":", it.value)
+    out.push_str(",\"price\":")
+    ec_json_milli(mut out, ec_net_milli(e, c, i, false))
+    out.push_str(",\"demand\":")
+    ec_json_milli(mut out, ec_demand_eff(e, c, i) / 1000)
+    out.push_str(",\"raw\":")
+    ec_json_bool(mut out, i < RAW_COUNT || (it.machine == 0 && !it.scrap))
+    out.push_str(",\"scrap\":")
+    ec_json_bool(mut out, it.scrap)
+    ec_key_u(mut out, ",\"machine\":", it.machine.to_u64())
+    ec_key_u(mut out, ",\"a\":", it.a.to_u64())
+    ec_key_u(mut out, ",\"b\":", it.b.to_u64())
+    ec_key_u(mut out, ",\"owner\":", o.to_u64())
+    out.push_str(",\"made\":")
+    ec_json_bool(mut out, (f & F_MADE) != 0)
+    ec_key_u(mut out, ",\"stock\":", ec_stock(e, i).to_u64())
+    out.push_str(",\"keep\":")
+    ec_json_bool(mut out, (f & F_KEEP) != 0)
+    ec_key_u(mut out, ",\"fee\":", ec_patent_fee(c, i))
+    let lic: u64 = if ec_rival_cut(e, i) { ec_license_cost(c, i) } else { 0 }
+    ec_key_u(mut out, ",\"license\":", lic)
+    out.push_str(",\"licensed\":")
+    ec_json_bool(mut out, (f & (F_LICENSED | F_WORLD_LICENSE)) != 0)
+    out.push_str(",\"patentable\":")
+    ec_json_bool(mut out, e.patentable(c, i))
+    out.push_byte('}')
+}
+
+priv fn ec_q_warehouse(e: Economy, c: Catalog, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    let first = true
+    let n = std.num.min(e.stock.len(), c.len().to_u64())
+    for i in 0..n {
+        let keep = (e.flags[i] & F_KEEP) != 0
+        if e.stock[i] == 0 && !keep { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        ec_key_u(mut out, "{\"item\":", i)
+        ec_key_u(mut out, ",\"n\":", e.stock[i].to_u64())
+        out.push_str(",\"keep\":")
+        ec_json_bool(mut out, keep)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+priv fn ec_q_inventions(e: Economy, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    let n = e.inventions.len()
+    for k in 0..n {
+        if k > 0 { out.push_byte(',') }
+        out.push_u64(e.inventions[n - 1 - k].to_u64())
+    }
+    out.push_byte(']')
+}
+
+priv fn ec_q_charter(e: Economy, c: Catalog, mut out: std.bytes.Bytes) {
+    let n = e.charter
+    ec_key_u(mut out, "{\"n\":", n.to_u64())
+    out.push_str(",\"title\":")
+    ec_json_str(mut out, ec_charter_title(n))
+    out.push_str(",\"text\":")
+    ec_json_str(mut out, ec_charter_text(n))
+    out.push_str(",\"goals\":[")
+    let first = true
+    for g in 0..3u32 {
+        let (kind, have, need) = ec_goal_state(e, g)
+        if kind == GOAL_NONE { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        let item: u32 = if e.goal_for == n { e.goal_item[g.to_u64()] } else { NONE }
+        out.push_str("{\"label\":")
+        ec_json_str(mut out, ec_goal_label(kind, c, item))
+        ec_key_u(mut out, ",\"item\":", item.to_u64())
+        ec_key_u(mut out, ",\"have\":", have.to_u64())
+        ec_key_u(mut out, ",\"need\":", need.to_u64())
+        out.push_byte('}')
+    }
+    out.push_str("],\"unlocks\":[")
+    let mask = ec_charter_unlocks(n)
+    let first_k = true
+    for k in 1..KIND_COUNT {
+        if (mask & ec_bit(k)) == 0 { continue }
+        if !first_k { out.push_byte(',') }
+        first_k = false
+        out.push_u64(k.to_u64())
+    }
+    out.push_str("],\"bonus\":")
+    out.push_u64(ec_charter_bonus(n))
+    out.push_byte('}')
+}
+
+priv fn ec_q_contracts(e: Economy, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    let first = true
+    for s in 0..CONTRACT_SLOTS {
+        let ct = e.contracts[s]
+        if ct.item == NONE { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        ec_key_u(mut out, "{\"slot\":", s)
+        out.push_str(",\"customer\":")
+        ec_json_str(mut out, ec_customer(ct.customer))
+        ec_key_u(mut out, ",\"item\":", ct.item.to_u64())
+        ec_key_u(mut out, ",\"need\":", ct.need.to_u64())
+        ec_key_u(mut out, ",\"have\":", ct.have.to_u64())
+        ec_key_u(mut out, ",\"pay\":", ct.unit.saturating_mul(ct.need.to_u64()) / 1000)
+        out.push_str(",\"accepted\":")
+        ec_json_bool(mut out, ct.accepted)
+        let left: u64 = if ct.accepted || ct.until <= e.tick { 0 } else { ct.until - e.tick }
+        ec_key_u(mut out, ",\"expires\":", left)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+priv fn ec_q_rivals(e: Economy, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    for r in 0..3u32 {
+        if r > 0 { out.push_byte(',') }
+        let rv = e.rivals[r.to_u64()]
+        ec_key_u(mut out, "{\"id\":", (r + 2).to_u64())
+        out.push_str(",\"name\":")
+        ec_json_str(mut out, ec_rival_name(r))
+        out.push_str(",\"firm\":")
+        ec_json_str(mut out, ec_rival_firm(r))
+        out.push_str(",\"style\":")
+        ec_json_str(mut out, match ec_rival_style(r) {
+            0 => "steady"
+            1 => "bold"
+            _ => "cunning"
+        })
+        ec_key_u(mut out, ",\"color\":", ec_rival_color(r).to_u64())
+        ec_key_u(mut out, ",\"patents\":", rv.patents.to_u64())
+        ec_key_u(mut out, ",\"score\":", ec_rival_score(e, r))
+        ec_key_u(mut out, ",\"target\":", rv.target.to_u64())
+        ec_key_u(mut out, ",\"progress\":", (rv.progress / 100).to_u64())
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+priv fn ec_q_exhibition(e: Economy, c: Catalog, mut out: std.bytes.Bytes) {
+    out.push_str("{\"exhibits\":[")
+    for k in 0..e.exhibits.len() {
+        if k > 0 { out.push_byte(',') }
+        out.push_u64(e.exhibits[k].to_u64())
+    }
+    ec_key_u(mut out, "],\"score\":", ec_exhibit_score(e, c))
+    ec_key_u(mut out, ",\"rival_scores\":[", ec_rival_score(e, 0))
+    ec_key_u(mut out, ",", ec_rival_score(e, 1))
+    ec_key_u(mut out, ",", ec_rival_score(e, 2))
+    out.push_str("],\"ready\":")
+    ec_json_bool(mut out, ec_jury_ready(e))
+    out.push_str(",\"won\":")
+    ec_json_bool(mut out, e.won)
+    let wait: u64 = if e.jury_at > e.tick { e.jury_at - e.tick } else { 0 }
+    ec_key_u(mut out, ",\"retry_in\":", wait)
+    out.push_byte('}')
+}
+
+priv fn ec_q_stats(e: Economy, mut out: std.bytes.Bytes) {
+    ec_key_u(mut out, "{\"played_ticks\":", e.tick)
+    ec_key_u(mut out, ",\"earned\":", e.total_earned / 1000)
+    ec_key_u(mut out, ",\"royalties\":", e.royalties_in / 1000)
+    ec_key_u(mut out, ",\"royalties_paid\":", e.royalties_out / 1000)
+    ec_key_u(mut out, ",\"delivered\":", e.delivered)
+    ec_key_u(mut out, ",\"best_item\":", ec_best_item(e).to_u64())
+    ec_key_u(mut out, ",\"grants\":", e.grants)
+    out.push_str(",\"series\":[")
+    for k in 0..e.series.len() {
+        if k > 0 { out.push_byte(',') }
+        out.push_u64(e.series[k])
+    }
+    out.push_str("]}")
+}

@@ -1,0 +1,215 @@
+/// Three rival industrialists race you to patents and to the Exhibition. Rival ids are 2..4 (owner codes).
+namespace pix
+
+pub const RIVAL_STEADY: u32 = 0
+pub const RIVAL_BOLD: u32 = 1
+pub const RIVAL_CUNNING: u32 = 2
+/// Seconds a fresh invention is safe from any rival: file within this and you win the race.
+pub const RIVAL_GRACE_SECONDS: u32 = 150
+
+pub fn ec_rival_name(r: u32) -> str {
+    match r {
+        0 => "Josiah Thornbury"
+        1 => "Hester Pemberton"
+        _ => "Silas Vane"
+    }
+}
+
+pub fn ec_rival_firm(r: u32) -> str {
+    match r {
+        0 => "Thornbury & Sons"
+        1 => "Pemberton Mills"
+        _ => "Vane Ironworks"
+    }
+}
+
+pub fn ec_rival_color(r: u32) -> u32 {
+    match r {
+        0 => 0x9B3B2F
+        1 => 0x2F5D9B
+        _ => 0x4E7D3A
+    }
+}
+
+/// Thornbury is steady and methodical, Pemberton bold and quick to reach high, Vane cunning: he watches
+/// what you invent and goes after whatever you leave unprotected.
+pub fn ec_rival_style(r: u32) -> u32 { std.num.min(r, 2) }
+
+/// Seconds a rival needs for one patent: shorter as your charters advance and the clock runs.
+pub fn ec_rival_seconds(e: Economy, r: u32) -> u32 {
+    let ch = std.num.min(e.charter, 8)
+    let minutes = std.num.min(e.tick / 1200, 60).to_u32()
+    let base = 360 - 15 * (ch - 1) - minutes / 2
+    let pct: u32 = match ec_rival_style(r) {
+        0 => 100
+        1 => 85
+        _ => 110
+    }
+    std.num.max(base * pct / 100, RIVAL_GRACE_SECONDS)
+}
+
+pub fn ec_rival_rate(e: Economy, r: u32) -> u32 { 10000 / ec_rival_seconds(e, r) + 1 }
+
+/// Exhibition score of a rival: grows slowly with time and with their patents.
+pub fn ec_rival_score(e: Economy, r: u32) -> u64 {
+    let minutes = e.tick / 1200
+    let base: u64 = match r {
+        0 => 170
+        1 => 120
+        _ => 150
+    }
+    let slope: u64 = match r {
+        0 => 12
+        1 => 16
+        _ => 14
+    }
+    base + slope * minutes + 10 * e.rivals[std.num.min(r, 2).to_u64()].patents.to_u64()
+}
+
+pub fn ec_best_rival_score(e: Economy) -> u64 {
+    std.num.max(ec_rival_score(e, 0), std.num.max(ec_rival_score(e, 1), ec_rival_score(e, 2)))
+}
+
+priv fn ec_targeted(e: Economy, item: u32, except: u32) -> bool {
+    for r in 0..3u32 {
+        if r != except && e.rivals[r.to_u64()].target == item { return true }
+    }
+    false
+}
+
+pub fn ec_is_goal(e: Economy, item: u32) -> bool {
+    e.goal_item[0] == item || e.goal_item[1] == item || e.goal_item[2] == item
+}
+
+/// Your unpatented inventions at least `min_age` ticks old, oldest first.
+priv fn ec_pick_yours(e: Economy, r: u32, min_age: u64) -> u32 {
+    for k in 0..e.inventions.len() {
+        let i = e.inventions[k]
+        if e.tick < e.invented_at[k] + min_age { break }
+        if ec_owner(e, i) == 0 && !ec_targeted(e, i, r) && !ec_is_goal(e, i) { return i }
+    }
+    NONE
+}
+
+/// Ticks since you invented `item`, 0 if you have not.
+priv fn ec_age(e: Economy, item: u32) -> u64 {
+    for k in 0..e.inventions.len() {
+        if e.inventions[k] == item { return e.tick - std.num.min(e.invented_at[k], e.tick) }
+    }
+    0
+}
+
+/// Curated items slightly ahead of you, on machines you can already build.
+priv fn ec_pick_ahead(e: Economy, c: Catalog, r: u32, highest: bool) -> u32 {
+    let end = std.num.min(c.curated(), c.len())
+    let best = NONE
+    let best_tier: u32 = 0
+    for i in RAW_COUNT..end {
+        let it = c.item(i)
+        if it.scrap || it.machine == 0 || i == Catalog.scrap() { continue }
+        if (ec_flag(e, i) & F_MADE) != 0 || ec_owner(e, i) != 0 { continue }
+        if it.tier > e.max_tier + 1 || !e.unlocked(it.machine) { continue }
+        if ec_targeted(e, i, r) || ec_is_goal(e, i) { continue }
+        if !highest { return i }
+        if best == NONE || it.tier > best_tier {
+            best = i
+            best_tier = it.tier
+        }
+    }
+    best
+}
+
+/// Targets come first from curated items slightly ahead of you (Pemberton reaches for the highest),
+/// then from your unfiled inventions. Vane is the exception: he first copies whatever you have left
+/// unfiled for two minutes.
+priv fn ec_rival_pick(e: Economy, c: Catalog, r: u32) -> u32 {
+    let style = ec_rival_style(r)
+    if style == RIVAL_CUNNING {
+        let a = ec_pick_yours(e, r, 20 * 120)
+        if a != NONE { return a }
+    }
+    let b = ec_pick_ahead(e, c, r, style == RIVAL_BOLD)
+    if b != NONE { return b }
+    ec_pick_yours(e, r, 0)
+}
+
+/// Where a rival starts on `item`: from scratch, or, for something you invented and left unfiled,
+/// close enough to finish once your grace has run out (never sooner than 90 seconds).
+priv fn ec_rival_start(e: Economy, r: u32, item: u32) -> u32 {
+    if (ec_flag(e, item) & F_MADE) == 0 { return 0 }
+    let age = ec_age(e, item) / 20
+    let grace = (RIVAL_GRACE_SECONDS + 20).to_u64()
+    let left = if age + 90 >= grace { 90 } else { grace - age }
+    let need = ec_rival_rate(e, r).to_u64() * left
+    if need >= 10000 { 0 } else { (10000 - need).to_u32() }
+}
+
+/// Once a second.
+pub fn ec_rivals_second(mut e: Economy, c: Catalog) {
+    for r in 0..3u32 {
+        let ri = r.to_u64()
+        let target = e.rivals[ri].target
+        if target == NONE {
+            if e.rivals[ri].wait > 0 {
+                e.rivals[ri].wait -= 1
+                continue
+            }
+            let pick = ec_rival_pick(e, c, r)
+            if pick == NONE {
+                e.rivals[ri].wait = 10
+                continue
+            }
+            e.rivals[ri].target = pick
+            e.rivals[ri].progress = ec_rival_start(e, r, pick)
+            e.rivals[ri].said = 0
+            e.emit(EV_RIVAL_PROGRESS, (r + 2).to_i32(), pick.to_i32(), 0, 0, 0)
+            continue
+        }
+        if target >= c.len() || ec_owner(e, target) != 0 || ec_is_goal(e, target) {
+            ec_rival_drop(mut e, r)
+            continue
+        }
+        let p = std.num.min(e.rivals[ri].progress + ec_rival_rate(e, r), 10000)
+        e.rivals[ri].progress = p
+        let pct = p / 100
+        let mark: u32 = if pct >= 90 { 90 } else if pct >= 75 { 75 } else if pct >= 50 { 50 } else if pct >= 25 { 25 } else { 0 }
+        if mark > e.rivals[ri].said && p < 10000 {
+            e.rivals[ri].said = mark
+            e.emit(EV_RIVAL_PROGRESS, (r + 2).to_i32(), target.to_i32(), mark.to_i32(), 0, 0)
+        }
+        if p >= 10000 {
+            e.owner[target.to_u64()] = (r + 2).to_u8()
+            e.rivals[ri].patents += 1
+            e.emit(EV_RIVAL_PATENT, (r + 2).to_i32(), target.to_i32(), 0, 0, 0)
+            e.rivals[ri].target = NONE
+            e.rivals[ri].progress = 0
+            e.rivals[ri].wait = 45 + ec_rand(mut e, 60)
+        }
+    }
+}
+
+priv fn ec_rival_drop(mut e: Economy, r: u32) {
+    let ri = r.to_u64()
+    e.rivals[ri].target = NONE
+    e.rivals[ri].progress = 0
+    e.rivals[ri].said = 0
+    e.rivals[ri].wait = 15
+}
+
+/// You just made `item`: whoever chases it is held back so a prompt filing always wins.
+pub fn ec_rival_grace(mut e: Economy, item: u32) {
+    for r in 0..3u32 {
+        if e.rivals[r.to_u64()].target == item {
+            let room = std.num.min(ec_rival_rate(e, r) * (RIVAL_GRACE_SECONDS + 20), 10000)
+            let cap = 10000 - room
+            if e.rivals[r.to_u64()].progress > cap { e.rivals[r.to_u64()].progress = cap }
+        }
+    }
+}
+
+/// You patented `item`: anyone chasing it gives up.
+pub fn ec_rivals_lose(mut e: Economy, item: u32) {
+    for r in 0..3u32 {
+        if e.rivals[r.to_u64()].target == item { ec_rival_drop(mut e, r) }
+    }
+}

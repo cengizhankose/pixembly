@@ -1,0 +1,96 @@
+/// Inventions, patents, licences and royalties.
+namespace pix
+
+/// A machine finished an item, position unknown.
+pub fn Economy.produced(mut e: Economy, c: Catalog, item: u32) { e.produced_at(c, item, 0, 0) }
+
+/// A machine at x, y finished an item. The first one of its kind is an invention (event 4).
+pub fn Economy.produced_at(mut e: Economy, c: Catalog, item: u32, x: i32, y: i32) {
+    if item >= c.len() { return }
+    ec_grow(mut e, c.len())
+    let f = ec_flag(e, item)
+    if e.tick >= e.shown_at[item.to_u64()] {
+        e.shown_at[item.to_u64()] = e.tick + 20
+        e.emit(EV_PRODUCED, item.to_i32(), x, y, 0, 0)
+    }
+    if (f & F_MADE) != 0 { return }
+    let it = c.item(item)
+    let raw = item < RAW_COUNT || (it.machine == 0 && !it.scrap)
+    let flags = f | F_MADE | (if raw { F_RAW } else { 0u8 }) | (if it.scrap { F_SCRAP } else { 0u8 })
+    let tier = it.tier
+    e.flags[item.to_u64()] = flags
+    if raw || it.scrap { return }
+    e.inventions.push(item)
+    e.invented_at.push(e.tick)
+    if tier > e.max_tier { e.max_tier = tier }
+    e.emit(EV_INVENTION, item.to_i32(), x, y, 0, 0)
+    ec_rival_grace(mut e, item)
+}
+
+/// Known, not raw, not scrap, nobody's patent yet.
+pub fn Economy.patentable(e: Economy, c: Catalog, item: u32) -> bool {
+    if item >= c.len() { return false }
+    let f = ec_flag(e, item)
+    (f & F_MADE) != 0 && (f & (F_RAW | F_SCRAP)) == 0 && ec_owner(e, item) == 0 && !c.item(item).scrap && c.item(item).machine != 0
+}
+
+pub fn ec_patentable_count(e: Economy) -> u64 {
+    let n: u64 = 0
+    for i in e.inventions {
+        if ec_owner(e, i) == 0 { n += 1 }
+    }
+    n
+}
+
+/// Filing fee.
+pub fn ec_patent_fee(c: Catalog, item: u32) -> u64 {
+    if item >= c.len() { return 0 }
+    let t = std.num.min(c.item(item).tier, 1000).to_u64()
+    40 + 25 * t * t + 10 * ec_value(c, item)
+}
+
+/// Buying a rival's licence costs three filing fees.
+pub fn ec_license_cost(c: Catalog, item: u32) -> u64 { 3 * ec_patent_fee(c, item) }
+
+/// Command 20.
+pub fn ec_cmd_patent(mut e: Economy, c: Catalog, item: u32) -> i32 {
+    if item >= c.len() { return ERR_ARGUMENT }
+    let it = c.item(item)
+    if it.scrap || it.machine == 0 { return ERR_FORBIDDEN }
+    let o = ec_owner(e, item)
+    if o == 1 { return ERR_ALREADY }
+    if o >= 2 { return ERR_FORBIDDEN }
+    if (ec_flag(e, item) & F_MADE) == 0 { return ERR_MISSING }
+    let fee = ec_patent_fee(c, item)
+    if !e.spend(fee) { return ERR_MONEY }
+    e.owner[item.to_u64()] = 1
+    e.own.push(item)
+    e.emit(EV_PATENTED, item.to_i32(), 0, 0, 0, 0)
+    ec_rivals_lose(mut e, item)
+    ec_i32(fee)
+}
+
+/// Command 21: buy a rival's licence.
+pub fn ec_cmd_license(mut e: Economy, c: Catalog, item: u32) -> i32 {
+    if item >= c.len() { return ERR_ARGUMENT }
+    if ec_owner(e, item) < 2 { return ERR_FORBIDDEN }
+    if (ec_flag(e, item) & F_LICENSED) != 0 { return ERR_ALREADY }
+    let cost = ec_license_cost(c, item)
+    if !e.spend(cost) { return ERR_MONEY }
+    ec_set_flag(mut e, item, F_LICENSED, true)
+    ec_i32(cost)
+}
+
+/// Once a second: rivals pay a trickle for each of your patents they use.
+pub fn ec_royalties(mut e: Economy, c: Catalog) {
+    let per_minute: u64 = 0
+    for i in e.own {
+        if i < c.len() { per_minute = per_minute.saturating_add(1000 + ec_value(c, i) * 125) }
+    }
+    let milli = per_minute / 60
+    if milli == 0 { return }
+    e.royalties_in = e.royalties_in.saturating_add(milli)
+    let s = e.tick / 20 % 60
+    e.ring_roy[s] = e.ring_roy[s].saturating_add(milli)
+    ec_gain(mut e, milli)
+}

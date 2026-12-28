@@ -1,0 +1,94 @@
+/// The Great Exhibition: five exhibits of your own patent, judged against the rivals.
+namespace pix
+
+pub const EXHIBIT_SLOTS: u64 = 5
+/// Ticks before a beaten player may call the jury again.
+pub const JURY_COOLDOWN: u64 = 2400
+
+pub fn ec_isqrt(x: u64) -> u64 {
+    if x < 2 { return x }
+    let r: u64 = 0
+    let bit: u64 = 1u64 << 62
+    let n = x
+    while bit > n { bit = bit >> 2 }
+    while bit != 0 {
+        if n >= r + bit {
+            n -= r + bit
+            r = (r >> 1) + bit
+        } else {
+            r = r >> 1
+        }
+        bit = bit >> 2
+    }
+    r
+}
+
+/// Points for one exhibit: tier first, value second.
+pub fn ec_exhibit_points(c: Catalog, item: u32) -> u64 {
+    if item >= c.len() { return 0 }
+    25 * std.num.min(c.item(item).tier, 1000).to_u64() + 3 * ec_isqrt(ec_value(c, item))
+}
+
+/// Your score: the exhibits' points, plus 8% for each family beyond the first.
+pub fn ec_exhibit_score(e: Economy, c: Catalog) -> u64 {
+    let sum: u64 = 0
+    let families: u64 = 0
+    for k in 0..e.exhibits.len() {
+        let item = e.exhibits[k]
+        sum += ec_exhibit_points(c, item)
+        if item >= c.len() { continue }
+        let f = c.item(item).family
+        let seen = false
+        for j in 0..k {
+            let o = e.exhibits[j]
+            if o < c.len() && c.item(o).family == f { seen = true }
+        }
+        if !seen { families += 1 }
+    }
+    if families == 0 { return sum }
+    sum * (100 + 8 * (families - 1)) / 100
+}
+
+/// The hall takes an item: your own patent, not shown yet, while a slot is free.
+pub fn ec_exhibit_one(mut e: Economy, c: Catalog, item: u32) -> bool {
+    if item >= c.len() || ec_owner(e, item) != 1 || e.exhibits.len() >= EXHIBIT_SLOTS { return false }
+    if e.exhibits.contains(item) { return false }
+    e.exhibits.push(item)
+    true
+}
+
+pub fn Economy.exhibit(mut e: Economy, c: Catalog, item: u32) -> bool { ec_exhibit_one(mut e, c, item) }
+
+pub fn ec_jury_ready(e: Economy) -> bool {
+    e.charter == 8 && !e.won && e.exhibits.len() >= EXHIBIT_SLOTS && e.tick >= e.jury_at
+}
+
+/// Command 26. Returns 1 for a win, 0 for a loss (event 15 carries the scores).
+pub fn ec_cmd_judge(mut e: Economy, c: Catalog) -> i32 {
+    if e.won { return ERR_ALREADY }
+    if e.charter != 8 { return ERR_LOCKED }
+    if e.exhibits.len() < EXHIBIT_SLOTS { return ERR_MISSING }
+    if e.tick < e.jury_at { return ERR_FORBIDDEN }
+    let mine = ec_exhibit_score(e, c)
+    let best = ec_best_rival_score(e)
+    if mine > best {
+        e.won = true
+        e.emit(EV_WON, ec_i32(mine), ec_i32(best), 0, 0, 0)
+        ec_charter_finish(mut e, c)
+        return 1
+    }
+    e.jury_at = e.tick + JURY_COOLDOWN
+    e.emit(EV_JURY_LOST, ec_i32(mine), ec_i32(best), 0, 0, 0)
+    0
+}
+
+/// Command 27: takes an exhibit out of the hall.
+pub fn ec_cmd_withdraw_exhibit(mut e: Economy, slot: i32) -> i32 {
+    if slot < 0 || slot.to_u64() >= EXHIBIT_SLOTS { return ERR_ARGUMENT }
+    let s = slot.to_u64()
+    let n = e.exhibits.len()
+    if s >= n { return ERR_NOTHING }
+    for j in s..n - 1 { e.exhibits[j] = e.exhibits[j + 1] }
+    e.exhibits.truncate(n - 1)
+    0
+}

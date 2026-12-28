@@ -1,0 +1,352 @@
+/// The invention engine: what a machine makes from items no curated recipe covers.
+/// Rules work on hidden properties (material, form, traits, work done) the way a player would expect:
+/// the press flattens or crushes, the lathe turns and threads, the loom weaves and covers, the furnace
+/// melts, bakes or burns, the vat mixes, dyes and treats, and the assembler joins parts so their traits
+/// combine into named things. Every step either moves forward on a short path, adds something that can
+/// be added only once (a piece of work, a trait, a fitted part), or gives back a known item, so no
+/// machine loops on its own output; combining different things stays open.
+namespace pix
+
+pub const CT_OUT_SCRAP: u32 = 0
+pub const CT_OUT_SAME: u32 = 1
+pub const CT_OUT_NEW: u32 = 2
+
+@derive(Copy)
+pub struct CtOut {
+    pub kind: u32
+    /// The result for SCRAP and SAME.
+    pub idx: u32
+    /// The new item's properties for NEW.
+    pub p: CtProps
+    pub key: u64
+    /// Input the new item mostly comes from (its colours and name follow it), and the other or NONE.
+    pub base: u32
+    pub att: u32
+}
+
+priv fn ct_o_scrap() -> CtOut { CtOut { kind: CT_OUT_SCRAP, idx: CT_SCRAP, p: ct_props(0, 0, 0), key: 0, base: NONE, att: NONE } }
+
+priv fn ct_o_same(i: u32) -> CtOut { CtOut { kind: CT_OUT_SAME, idx: i, p: ct_props(0, 0, 0), key: 0, base: NONE, att: NONE } }
+
+priv fn ct_o_new(p: CtProps, base: u32, att: u32) -> CtOut { CtOut { kind: CT_OUT_NEW, idx: NONE, p, key: 0, base, att } }
+
+/// Traits that describe what a thing is made of or looks like and survive reshaping.
+const CT_KEEP_ON_RESHAPE: u32 = 1024 | 65536
+
+/// `a` reshaped into (mat, form): the curated item for that pair when there is one.
+priv fn ct_shape(c: Catalog, a: u32, mat: u32, form: u32) -> CtOut {
+    let canon = ct_canon_of(c, mat, form)
+    if canon != NONE { return ct_o_same(canon) }
+    let p = c.props[a]
+    let q = ct_props(mat, form, p.traits & CT_KEEP_ON_RESHAPE)
+    ct_o_new(CtProps { mats: p.mats | (1u32 << mat), hue: p.hue, ..q }, a, NONE)
+}
+
+/// One piece of work by a single machine, done at most once.
+priv fn ct_work(c: Catalog, a: u32, bit: u32) -> CtOut {
+    let p = c.props[a]
+    if (p.work & bit) != 0 { return ct_o_same(a) }
+    ct_o_new(CtProps { work: p.work | bit, lastwork: bit, fresh: 0, lastfit: 0, ..p }, a, NONE)
+}
+
+pub fn ct_outcome(c: Catalog, machine: u32, a: u32, b: u32) -> CtOut {
+    if c.items[a].scrap || (b != NONE && c.items[b].scrap) { return ct_o_scrap() }
+    let lo = a
+    let hi = b
+    if b != NONE && c.items[b].key < c.items[a].key {
+        lo = b
+        hi = a
+    }
+    let o = match machine {
+        7 => ct_furnace(c, a)
+        8 => ct_press(c, a)
+        9 => ct_lathe(c, a)
+        10 => ct_loom(c, a)
+        11 => ct_assemble(c, lo, hi)
+        _ => ct_vat(c, lo, hi)
+    }
+    if o.kind != CT_OUT_NEW { return o }
+    let p = o.p
+    p.traits = p.traits | ct_form_traits(p.form)
+    p.mats = p.mats | (1u32 << p.mat)
+    if p.hue != CT_H_NONE { p.traits = p.traits | CT_T_COLOURED }
+    if ct_same(p, c.props[a]) { return ct_o_same(a) }
+    if b != NONE && ct_same(p, c.props[b]) { return ct_o_same(b) }
+    let canon = ct_canon_of(c, p.mat, p.form)
+    if canon != NONE && ct_same(c.props[canon], p) { return ct_o_same(canon) }
+    let kb = if b == NONE { 0u64 } else { c.items[b].key }
+    CtOut { p, key: ct_invention_key(machine, c.items[a].key, kb, b != NONE), ..o }
+}
+
+/// Melts metal back to its ingot, bakes clay, fires glazes, burns wood to charcoal and fibre to ash.
+priv fn ct_furnace(c: Catalog, a: u32) -> CtOut {
+    let p = c.props[a]
+    let m = p.mat
+    let f = p.form
+    if ct_has(p, CT_T_EXPLOSIVE) || m == CT_M_COTTON || m == CT_M_PAPER || m == CT_M_NONE { return ct_o_scrap() }
+    if m == CT_M_WOOD { return ct_o_same(c.charcoal) }
+    if m == CT_M_SAND { return ct_o_same(c.glass) }
+    if m == CT_M_COAL { return ct_o_same(c.coke) }
+    if m == CT_M_STONE { return ct_o_same(a) }
+    if m == CT_M_CLAY {
+        return ct_o_new(CtProps { mat: CT_M_CERAMIC, mats: p.mats | (1u32 << CT_M_CERAMIC), fresh: 0, lastwork: 0, lastfit: 0, ..p }, a, NONE)
+    }
+    if m == CT_M_CERAMIC || m == CT_M_CHEMICAL { return ct_work(c, a, CT_W_FURNACE) }
+    if m == CT_M_GLASS {
+        if f == CT_F_BLOCK { return ct_o_same(a) }
+        if ct_rank(f) <= 1 { return ct_o_same(c.glass) }
+        return ct_work(c, a, CT_W_FURNACE)
+    }
+    // Metals.
+    let ingot = ct_canon_of(c, m, CT_F_INGOT)
+    if f == CT_F_INGOT { return ct_o_same(a) }
+    if ct_rank(f) <= 1 || (p.work & CT_W_FURNACE) != 0 {
+        if ingot == NONE { return ct_o_scrap() }
+        return ct_o_same(ingot)
+    }
+    ct_work(c, a, CT_W_FURNACE)
+}
+
+/// Flattens metal and wood, crushes lumps to powder, presses powder into blocks, makes things compact.
+priv fn ct_press(c: Catalog, a: u32) -> CtOut {
+    let p = c.props[a]
+    let m = p.mat
+    let f = p.form
+    if ct_has(p, CT_T_EXPLOSIVE) || m == CT_M_GLASS || f == CT_F_LOG || f == CT_F_FIBER { return ct_o_scrap() }
+    if m == CT_M_CHEMICAL && f == CT_F_BOTTLE { return ct_o_scrap() }
+    if m == CT_M_SAND { return ct_shape(c, a, CT_M_STONE, CT_F_BLOCK) }
+    if m == CT_M_CLAY && f != CT_F_PLATE { return ct_shape(c, a, CT_M_CLAY, CT_F_PLATE) }
+    if f == CT_F_ORE || f == CT_F_CHUNK || f == CT_F_BRICK || f == CT_F_WALL { return ct_shape(c, a, m, CT_F_POWDER) }
+    if f == CT_F_POWDER { return ct_shape(c, a, m, CT_F_BLOCK) }
+    if f == CT_F_PLANK { return ct_shape(c, a, CT_M_WOOD, CT_F_PLATE) }
+    let small = f == CT_F_INGOT || f == CT_F_ROD || f == CT_F_PIPE || f == CT_F_SCREW || f == CT_F_GEAR || f == CT_F_WHEEL || f == CT_F_COIL
+    if small || f == CT_F_BOTTLE || f == CT_F_TANK {
+        if ct_is_metal(m) || m == CT_M_WOOD { return ct_shape(c, a, m, CT_F_PLATE) }
+        if m == CT_M_CERAMIC || m == CT_M_STONE { return ct_shape(c, a, m, CT_F_POWDER) }
+        return ct_o_scrap()
+    }
+    ct_work(c, a, CT_W_PRESS)
+}
+
+/// Turns ingots into rods, rods into screws, plates into gears and wheels; finishes anything rigid.
+priv fn ct_lathe(c: Catalog, a: u32) -> CtOut {
+    let p = c.props[a]
+    let m = p.mat
+    let f = p.form
+    if ct_has(p, CT_T_EXPLOSIVE) || m == CT_M_COTTON || m == CT_M_PAPER || m == CT_M_CHEMICAL || m == CT_M_SAND { return ct_o_scrap() }
+    if f == CT_F_FIBER || f == CT_F_CLOTH || f == CT_F_GARMENT || f == CT_F_POWDER || f == CT_F_WALL || f == CT_F_BRICK || f == CT_F_ORE {
+        return ct_o_scrap()
+    }
+    if f == CT_F_LOG { return ct_shape(c, a, CT_M_WOOD, CT_F_PLANK) }
+    if f == CT_F_CHUNK {
+        if m == CT_M_STONE { return ct_shape(c, a, m, CT_F_ROD) }
+        if m == CT_M_CLAY { return ct_shape(c, a, m, CT_F_BOTTLE) }
+        return ct_o_scrap()
+    }
+    if f == CT_F_INGOT || f == CT_F_BLOCK { return ct_shape(c, a, m, CT_F_ROD) }
+    if f == CT_F_ROD && ct_is_metal(m) && (p.traits & CT_FUNCTIONAL) == 0 { return ct_shape(c, a, m, CT_F_SCREW) }
+    if f == CT_F_PLANK { return ct_shape(c, a, CT_M_WOOD, CT_F_WHEEL) }
+    if f == CT_F_PLATE && (p.traits & CT_FUNCTIONAL) == 0 {
+        if ct_is_metal(m) { return ct_shape(c, a, m, CT_F_GEAR) }
+        if m == CT_M_WOOD { return ct_shape(c, a, m, CT_F_WHEEL) }
+        return ct_o_scrap()
+    }
+    ct_work(c, a, CT_W_LATHE)
+}
+
+/// Spins fibre to yarn, weaves yarn or wire to cloth or mesh, winds metal rods, covers and lines things.
+priv fn ct_loom(c: Catalog, a: u32) -> CtOut {
+    let p = c.props[a]
+    let m = p.mat
+    let f = p.form
+    if ct_has(p, CT_T_EXPLOSIVE) { return ct_o_scrap() }
+    if f == CT_F_FIBER { return ct_shape(c, a, m, CT_F_COIL) }
+    if f == CT_F_COIL && (p.traits & CT_FUNCTIONAL & ~CT_T_WOUND) == 0 { return ct_shape(c, a, m, CT_F_CLOTH) }
+    if f == CT_F_ROD && (p.traits & CT_FUNCTIONAL) == 0 {
+        if ct_is_metal(m) { return ct_shape(c, a, m, CT_F_COIL) }
+        return ct_o_scrap()
+    }
+    let coverable = f == CT_F_CLOTH || f == CT_F_GARMENT || f == CT_F_VEHICLE || f == CT_F_BOAT || f == CT_F_LAMP || f == CT_F_TANK || f == CT_F_PIPE || f == CT_F_BOTTLE || f == CT_F_CRATE || f == CT_F_FRAME || f == CT_F_INSTRUMENT
+    if !coverable || m == CT_M_CHEMICAL { return ct_o_scrap() }
+    ct_work(c, a, CT_W_LOOM)
+}
+
+/// Fixed priority of traits when a name can say only a few.
+pub const CT_TRAIT_ORDER: [u32; 13] = [64, 16384, 128, 256, 512, 32768, 8, 32, 4096, 8192, 2048, 2, 65536]
+
+const CT_MECHANICAL: u32 = 32 | 8 | 64 | 16384 | 2
+
+/// Whether `u` has every trait of `t`.
+pub fn ct_all(u: u32, t: u32) -> bool { (u & t) == t }
+
+priv fn ct_carrier(f: u32) -> bool { f == CT_F_CRATE || f == CT_F_FRAME || f == CT_F_TANK || f == CT_F_VEHICLE }
+
+priv fn ct_soft(f: u32) -> bool { f == CT_F_CLOTH || f == CT_F_GARMENT || f == CT_F_COIL }
+
+/// Loose stuff belongs in the vat, not the assembler (gunpowder charges excepted).
+priv fn ct_loose(p: CtProps) -> bool {
+    (p.form == CT_F_POWDER && !ct_has(p, CT_T_EXPLOSIVE)) || (p.mat == CT_M_CHEMICAL && p.form == CT_F_BOTTLE)
+}
+
+/// What a joined pair becomes: traits combine into named things.
+priv fn ct_join_form(u: u32, bf: u32, af: u32) -> u32 {
+    if ct_all(u, CT_T_POWERED | CT_T_FLOATING) { return CT_F_BOAT }
+    if ct_all(u, CT_T_POWERED | CT_T_WHEELED) { return CT_F_VEHICLE }
+    if ct_all(u, CT_T_FLOATING | CT_T_WOVEN) { return CT_F_BOAT }
+    if ct_all(u, CT_T_WHEELED) && (ct_carrier(bf) || ct_carrier(af)) { return CT_F_VEHICLE }
+    if ct_rank(bf) == 4 { return bf }
+    if ct_all(u, CT_T_OPTICAL) && (ct_all(u, CT_T_GEARED) || ct_all(u, CT_T_HOLLOW)) { return CT_F_INSTRUMENT }
+    if ct_all(u, CT_T_GEARED | CT_T_WOUND) && !ct_all(u, CT_T_POWERED) { return CT_F_CLOCK }
+    if ct_all(u, CT_T_BRIGHT) { return CT_F_LAMP }
+    if ct_all(u, CT_T_MUSICAL) { return CT_F_INSTRUMENT }
+    if ct_all(u, CT_T_POWERED) {
+        if (u & (CT_T_WOVEN | CT_T_GEARED | CT_T_SHARP | CT_T_WRITTEN | CT_T_ELECTRIC)) != 0 { return CT_F_DEVICE }
+        return CT_F_ENGINE
+    }
+    if ct_all(u, CT_T_ELECTRIC) || ct_all(u, CT_T_EXPLOSIVE) { return CT_F_DEVICE }
+    if ct_all(u, CT_T_HOT | CT_T_HOLLOW) { return CT_F_TANK }
+    if ct_rank(bf) >= 2 {
+        if bf != CT_F_DEVICE && bf != CT_F_INSTRUMENT && bf != CT_F_CLOCK && (u & CT_MECHANICAL) != 0 { return CT_F_DEVICE }
+        return bf
+    }
+    if ct_soft(bf) && ct_soft(af) { return CT_F_GARMENT }
+    if (u & CT_MECHANICAL) != 0 { return CT_F_DEVICE }
+    if bf == CT_F_PLANK && af == CT_F_PLANK { return CT_F_CRATE }
+    if bf == CT_F_PLATE && af == CT_F_PLATE { return CT_F_TANK }
+    CT_F_FRAME
+}
+
+/// Forms that can be fitted to something without changing what it is.
+pub fn ct_fittable(f: u32) -> bool {
+    f == CT_F_INGOT || f == CT_F_PLATE || f == CT_F_ROD || f == CT_F_PIPE || f == CT_F_SCREW || f == CT_F_COIL || f == CT_F_GEAR || f == CT_F_BRICK || f == CT_F_PLANK || f == CT_F_CLOTH || f == CT_F_PANE || f == CT_F_BOTTLE || f == CT_F_BLOCK || f == CT_F_WHEEL || f == CT_F_CRATE || f == CT_F_FRAME
+}
+
+/// The assembler joins two worked parts into one thing.
+priv fn ct_assemble(c: Catalog, lo: u32, hi: u32) -> CtOut {
+    let pl = c.props[lo]
+    let ph = c.props[hi]
+    let tl = c.items[lo].tier
+    let th = c.items[hi].tier
+    if tl == 0 || th == 0 { return ct_o_scrap() }
+    if ct_loose(pl) || ct_loose(ph) { return ct_o_scrap() }
+    if lo == hi {
+        if ct_has(pl, CT_T_PAIRED) { return ct_o_same(lo) }
+        return ct_o_new(CtProps { traits: pl.traits | CT_T_PAIRED, fresh: CT_T_PAIRED, lastwork: 0, lastfit: 0, ..pl }, lo, NONE)
+    }
+    // The more advanced input is the base: higher tier, then bigger form, then the smaller key.
+    let rl = ct_rank(pl.form)
+    let rh = ct_rank(ph.form)
+    let lo_base = tl > th || (tl == th && rl >= rh)
+    let base = if lo_base { lo } else { hi }
+    let att = if lo_base { hi } else { lo }
+    let pb = c.props[base]
+    let pa = c.props[att]
+    let u = (pb.traits | pa.traits) & ~(CT_T_COLOURED | CT_T_PAIRED)
+    let form = ct_join_form(u, pb.form, pa.form)
+    let kept = form == pb.form
+    let fresh = pa.traits & ~pb.traits & CT_FUNCTIONAL
+    let hue = ct_mix_hue(pb.hue, pa.hue)
+    let traits = u | ct_form_traits(form)
+    let fits: u32 = if kept { pb.fits } else { 0 }
+    let lastfit: u32 = 0
+    if kept && fresh == 0 && hue == pb.hue {
+        // Nothing new it can do: the attachment is fitted as a part, once per kind of part.
+        if !ct_fittable(pa.form) { return ct_o_scrap() }
+        let bit = 1u32 << pa.form
+        if (pb.fits & bit) != 0 { return ct_o_same(base) }
+        fits = fits | bit
+        lastfit = pa.form + 1
+    }
+    if kept { traits = traits | (pb.traits & CT_T_PAIRED) }
+    ct_o_new(CtProps {
+        mat: pb.mat
+        form
+        traits
+        mats: pb.mats | pa.mats
+        work: if kept { pb.work } else { 0 }
+        treat: if kept { pb.treat } else { 0 }
+        hue
+        fits
+        fresh
+        lastwork: 0
+        lastfit
+    }, base, att)
+}
+
+priv fn ct_is_dye(p: CtProps) -> bool {
+    p.hue != CT_H_NONE && p.mat == CT_M_CHEMICAL && (p.form == CT_F_POWDER || p.form == CT_F_BOTTLE)
+}
+
+priv fn ct_mixable(p: CtProps) -> bool {
+    p.mat == CT_M_CHEMICAL || p.mat == CT_M_SAND || p.mat == CT_M_CLAY || p.mat == CT_M_COAL || p.form == CT_F_ORE || p.form == CT_F_CHUNK || p.form == CT_F_POWDER
+}
+
+/// Whether a loose thing can coat a solid: chemicals, tar, slip, sand and lime, not ore or metal dust.
+priv fn ct_coats(p: CtProps) -> bool {
+    p.mat == CT_M_CHEMICAL || p.mat == CT_M_COAL || p.mat == CT_M_CLAY || p.mat == CT_M_SAND || p.mat == CT_M_STONE
+}
+
+/// Material a treatment is named after: the first non-chemical ingredient of a mixture.
+pub fn ct_treat_mat(p: CtProps) -> u32 {
+    if p.mat != CT_M_CHEMICAL { return p.mat }
+    for m in 1..CT_M_CHEMICAL {
+        if (p.mats & (1u32 << m)) != 0 { return m }
+    }
+    CT_M_CHEMICAL
+}
+
+/// The vat mixes loose things into chemicals, dyes solids and treats them with a coating.
+priv fn ct_vat(c: Catalog, lo: u32, hi: u32) -> CtOut {
+    let pl = c.props[lo]
+    let ph = c.props[hi]
+    let ml = ct_mixable(pl)
+    let mh = ct_mixable(ph)
+    if ml && mh {
+        let higher = if c.items[hi].tier > c.items[lo].tier { hi } else { lo }
+        let other = if higher == hi { lo } else { hi }
+        let liquid = pl.form == CT_F_BOTTLE || ph.form == CT_F_BOTTLE
+        let q = ct_props(CT_M_CHEMICAL, if liquid { CT_F_BOTTLE } else { CT_F_POWDER }, (pl.traits | ph.traits) & (CT_T_EXPLOSIVE | CT_T_HOT | CT_T_WRITTEN))
+        return ct_o_new(CtProps { mats: pl.mats | ph.mats, hue: ct_mix_hue(pl.hue, ph.hue), ..q }, higher, other)
+    }
+    if !ml && !mh { return ct_o_scrap() }
+    let solid = if ml { hi } else { lo }
+    let agent = if ml { lo } else { hi }
+    let ps = c.props[solid]
+    let pg = c.props[agent]
+    if ct_is_dye(pg) {
+        let hue = ct_mix_hue(ps.hue, pg.hue)
+        if hue == ps.hue { return ct_o_same(solid) }
+        return ct_o_new(CtProps { hue, fresh: CT_T_COLOURED, lastwork: 0, lastfit: 0, ..ps }, solid, agent)
+    }
+    if ct_has(pg, CT_T_EXPLOSIVE) {
+        if ct_has(ps, CT_T_EXPLOSIVE) { return ct_o_same(solid) }
+        return ct_o_new(CtProps { traits: ps.traits | CT_T_EXPLOSIVE, fresh: CT_T_EXPLOSIVE, lastwork: 0, lastfit: 0, ..ps }, solid, agent)
+    }
+    if !ct_coats(pg) { return ct_o_scrap() }
+    if (ps.work & CT_W_VAT) != 0 { return ct_o_same(solid) }
+    ct_o_new(CtProps { work: ps.work | CT_W_VAT, treat: ct_treat_mat(pg), mats: ps.mats | pg.mats, lastwork: CT_W_VAT, fresh: 0, lastfit: 0, ..ps }, solid, agent)
+}
+
+/// Main, light and dark colour of a new invention, mixed from its inputs and kept readable on navy.
+pub fn ct_colours(c: Catalog, o: CtOut) -> (u32, u32, u32) {
+    let p = o.p
+    let bi: view Item = c.items[o.base]
+    let main = bi.c0
+    let accent = bi.c1
+    if p.mat != c.props[o.base].mat { main = ct_blend(main, 1, ct_mat_colour(p.mat), 1) }
+    if o.att != NONE {
+        let ai: view Item = c.items[o.att]
+        main = ct_blend(main, 3, ai.c0, 1)
+        accent = ct_blend(bi.c1, 1, ai.c1, 1)
+    }
+    if p.hue != CT_H_NONE { main = ct_blend(ct_hue_colour(p.hue), 3, main, 1) }
+    if p.lastwork == CT_W_FURNACE { main = ct_blend(main, 4, 0xc8603a, 1) }
+    if p.lastwork == CT_W_LATHE { main = ct_lighten(main, 10) }
+    if p.lastwork == CT_W_PRESS { main = ct_darken(main, 8) }
+    if p.lastwork == CT_W_LOOM { main = ct_blend(main, 1, 0xd8cdb0, 1) }
+    if p.lastwork == CT_W_VAT { main = ct_blend(main, 2, ct_mat_colour(p.treat), 1) }
+    main = ct_readable(main, 110)
+    let light = ct_readable(ct_blend(ct_lighten(main, 45), 2, accent, 1), 170)
+    let dark = ct_readable(ct_darken(main, 45), 50)
+    (main, light, dark)
+}

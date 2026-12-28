@@ -1,0 +1,383 @@
+/// The money side of the game: market, warehouse, patents, rivals, charters, contracts and the
+/// exhibition. Rules: `docs/OYUN.md`; seams: `docs/CONTRACT.md`. Integers only; money is kept in whole
+/// units plus a thousandths remainder so cheap items still add up.
+namespace pix
+
+/// Event 16: an investor tops up a factory that could not restart on its own. `a` = amount.
+pub const EC_EV_INVESTOR: i32 = 16
+
+pub const START_MONEY: u64 = 400
+/// Kept stock per item; anything above is sold.
+pub const KEEP_CAP: u32 = 200
+/// Events held before the oldest droppable ones go.
+pub const EVENT_CAP: u64 = 512
+/// Full demand, in parts per million.
+pub const DEMAND_FULL: u32 = 1_000_000
+
+// Per-item flag bits.
+pub const F_MADE: u8 = 1
+pub const F_RAW: u8 = 2
+pub const F_SCRAP: u8 = 4
+pub const F_KEEP: u8 = 8
+pub const F_LICENSED: u8 = 16
+pub const F_WORLD_FIRST: u8 = 32
+pub const F_WORLD_LICENSE: u8 = 64
+
+@derive(Copy)
+pub struct Rival {
+    pub target: u32
+    /// 0..10000 toward a patent on `target`.
+    pub progress: u32
+    pub patents: u32
+    /// Seconds before the next target is chosen.
+    pub wait: u32
+    /// Last progress milestone told to the player, in percent.
+    pub said: u32
+}
+
+@derive(Copy)
+pub struct Contract {
+    /// `NONE` when the slot is empty.
+    pub item: u32
+    pub customer: u32
+    pub need: u32
+    pub have: u32
+    /// Pay per piece, in thousandths.
+    pub unit: u64
+    pub accepted: bool
+    /// Tick an unaccepted offer lapses; for an empty slot, the tick the next offer may appear.
+    pub until: u64
+}
+
+pub struct Economy {
+    pub rng: u32
+    pub tick: u64
+    pub money: u64
+    /// Thousandths of a unit not yet in `money`.
+    pub frac: u64
+    /// Bit k set: building kind k may be placed.
+    pub unlocks: u32
+    /// Active charter 1..8, 9 = endless.
+    pub charter: u32
+    pub goal_have: Vec<u32>
+    /// Goal items of the active charter, resolved against the catalog (`NONE` for non-item goals).
+    pub goal_item: Vec<u32>
+    pub goal_for: u32
+    pub crates: Vec<u32>
+    // Per catalog item.
+    pub flags: Vec<u8>
+    /// 0 none, 1 you, 2..4 rivals.
+    pub owner: Vec<u8>
+    pub stock: Vec<u32>
+    /// Parts per million of full demand.
+    pub demand: Vec<u32>
+    /// Thousandths earned from this item.
+    pub earned: Vec<u64>
+    /// Tick of the last event 3 per item (not saved).
+    pub shown_at: Vec<u64>
+    /// Shared family demand in 256 buckets.
+    pub fam: Vec<u32>
+    /// Your inventions, oldest first.
+    pub inventions: Vec<u32>
+    /// Tick of each invention, parallel to `inventions`.
+    pub invented_at: Vec<u64>
+    /// Your patents, in filing order.
+    pub own: Vec<u32>
+    pub max_tier: u32
+    pub rivals: Vec<Rival>
+    pub contracts: Vec<Contract>
+    pub exhibits: Vec<u32>
+    pub won: bool
+    /// Earliest tick the jury may sit again.
+    pub jury_at: u64
+    /// Refund value of the player's buildings, as told by the sim.
+    pub assets: u64
+    pub grants: u64
+    // Statistics, all money in thousandths.
+    pub total_earned: u64
+    pub royalties_in: u64
+    pub royalties_out: u64
+    pub delivered: u64
+    /// Income per second over the last minute (ring), and royalties likewise.
+    pub ring_income: Vec<u64>
+    pub ring_roy: Vec<u64>
+    pub minute_income: u64
+    /// Income per minute, oldest first, at most 60 points.
+    pub series: Vec<u64>
+    /// Merged sales waiting for the next 10-tick flush: item, thousandths.
+    pub sold_item: Vec<u32>
+    pub sold_amount: Vec<u64>
+    /// Stride 6, drained by the ABI.
+    pub events: Vec<i32>
+}
+
+pub fn Economy.new(seed: u32) -> Economy {
+    let e = Economy {
+        rng: ec_rng_seed(seed), tick: 0, money: START_MONEY, frac: 0
+        unlocks: ec_bit(K_BELT) | ec_bit(K_EXTRACTOR) | ec_bit(K_FURNACE) | ec_bit(K_DEPOT)
+        charter: 1, goal_have: Vec.filled(3, 0u32), goal_item: Vec.filled(3, NONE), goal_for: 0
+        crates: Vec.filled(KIND_COUNT.to_u64(), 0u32)
+        flags: [], owner: [], stock: [], demand: [], earned: [], shown_at: [], fam: Vec.filled(256, DEMAND_FULL)
+        inventions: [], invented_at: [], own: [], max_tier: 0, rivals: [], contracts: [], exhibits: [], won: false, jury_at: 0
+        assets: 0, grants: 0, total_earned: 0, royalties_in: 0, royalties_out: 0, delivered: 0
+        ring_income: Vec.filled(60, 0u64), ring_roy: Vec.filled(60, 0u64), minute_income: 0
+        series: Vec.with_capacity(61), sold_item: Vec.with_capacity(64), sold_amount: Vec.with_capacity(64)
+        events: Vec.with_capacity(EVENT_CAP * 6 + 6)
+    }
+    for r in 0..3u32 {
+        e.rivals.push(Rival { target: NONE, progress: 0, patents: 0, wait: 20 + r * 25, said: 0 })
+        e.contracts.push(Contract { item: NONE, customer: 0, need: 0, have: 0, unit: 0, accepted: false, until: 1200 + r.to_u64() * 1800 })
+    }
+    e
+}
+
+@overflow(wrap)
+pub fn ec_rng_seed(seed: u32) -> u32 {
+    let s = seed * 0x9E37_79B9 + 0x6D2B_79F5
+    if s == 0 { 0x1234_5678 } else { s }
+}
+
+@overflow(wrap)
+pub fn ec_rand(mut e: Economy, n: u32) -> u32 {
+    let x = e.rng
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    e.rng = x
+    if n == 0 { 0 } else { x % n }
+}
+
+pub fn ec_bit(kind: u32) -> u32 { if kind < 32 { 1u32 << kind } else { 0 } }
+
+pub fn ec_i32(x: u64) -> i32 { if x > 0x7FFF_FFFF { 0x7FFF_FFFF } else { x.to_i32() } }
+
+/// Per-item arrays follow the catalog as it grows. Allocates only when something new exists.
+pub fn ec_grow(mut e: Economy, n: u32) {
+    let want = std.num.min(n.to_u64(), 1u64 << 24)
+    while e.flags.len() < want {
+        e.flags.push(0)
+        e.owner.push(0)
+        e.stock.push(0)
+        e.demand.push(DEMAND_FULL)
+        e.earned.push(0)
+        e.shown_at.push(0)
+    }
+}
+
+pub fn ec_flag(e: Economy, i: u32) -> u8 { if i.to_u64() < e.flags.len() { e.flags[i.to_u64()] } else { 0 } }
+pub fn ec_owner(e: Economy, i: u32) -> u8 { if i.to_u64() < e.owner.len() { e.owner[i.to_u64()] } else { 0 } }
+pub fn ec_stock(e: Economy, i: u32) -> u32 { if i.to_u64() < e.stock.len() { e.stock[i.to_u64()] } else { 0 } }
+
+pub fn ec_set_flag(mut e: Economy, i: u32, bit: u8, on: bool) {
+    if i.to_u64() >= e.flags.len() { return }
+    let f = e.flags[i.to_u64()]
+    e.flags[i.to_u64()] = if on { f | bit } else { f & (255 - bit) }
+}
+
+/// Adds thousandths to the purse and to this second's income.
+pub fn ec_gain(mut e: Economy, milli: u64) {
+    e.frac += milli
+    e.money = e.money.saturating_add(e.frac / 1000)
+    e.frac = e.frac % 1000
+    let s = (e.tick / 20 % 60)
+    e.ring_income[s] = e.ring_income[s].saturating_add(milli)
+    e.minute_income = e.minute_income.saturating_add(milli)
+    e.total_earned = e.total_earned.saturating_add(milli)
+}
+
+pub fn Economy.emit(mut e: Economy, ev: i32, a: i32, b: i32, c: i32, d: i32, f: i32) {
+    if e.events.len() >= EVENT_CAP * 6 { ec_drop_event(mut e) }
+    e.events.push(ev)
+    e.events.push(a)
+    e.events.push(b)
+    e.events.push(c)
+    e.events.push(d)
+    e.events.push(f)
+}
+
+/// Drops the oldest sale, else the oldest event that is not an invention, a charter or a win.
+priv fn ec_drop_event(mut e: Economy) {
+    let n = e.events.len() / 6
+    let at: u64 = NONE.to_u64()
+    for k in 0..n {
+        if e.events[k * 6] == EV_SOLD {
+            at = k
+            break
+        }
+    }
+    if at == NONE.to_u64() {
+        for k in 0..n {
+            let t = e.events[k * 6]
+            if t != EV_INVENTION && t != EV_CHARTER && t != EV_WON {
+                at = k
+                break
+            }
+        }
+    }
+    if at == NONE.to_u64() { return }
+    let from = at * 6
+    let len = e.events.len()
+    for j in from..len - 6 { e.events[j] = e.events[j + 6] }
+    e.events.truncate(len - 6)
+}
+
+pub fn Economy.unlocked(e: Economy, kind: u32) -> bool { (e.unlocks & ec_bit(kind)) != 0 }
+
+pub fn Economy.spend(mut e: Economy, amount: u64) -> bool {
+    if e.money < amount { return false }
+    e.money -= amount
+    true
+}
+
+pub fn Economy.refund(mut e: Economy, amount: u64) { e.money = e.money.saturating_add(amount) }
+
+pub fn Economy.take(mut e: Economy, item: u32, n: u32) -> bool {
+    if ec_stock(e, item) < n { return false }
+    e.stock[item.to_u64()] -= n
+    true
+}
+
+pub fn Economy.uncrate(mut e: Economy, kind: u32) -> bool {
+    if kind >= KIND_COUNT || e.crates[kind.to_u64()] == 0 { return false }
+    e.crates[kind.to_u64()] -= 1
+    true
+}
+
+pub fn Economy.crate(mut e: Economy, kind: u32) {
+    if kind == 0 || kind >= KIND_COUNT { return }
+    e.crates[kind.to_u64()] = e.crates[kind.to_u64()].saturating_add(1)
+}
+
+/// Read-only views for the sim's placement dry run.
+pub fn Economy.money(e: Economy) -> u64 { e.money }
+pub fn Economy.stock(e: Economy, item: u32) -> u32 { ec_stock(e, item) }
+pub fn Economy.crated(e: Economy, kind: u32) -> u32 { if kind < KIND_COUNT { e.crates[kind.to_u64()] } else { 0 } }
+
+/// Sandbox and tests: every building kind may be placed.
+pub fn Economy.unlock_all(mut e: Economy) {
+    for k in 1..KIND_COUNT { e.unlocks = e.unlocks | ec_bit(k) }
+}
+
+/// The sim tells the refund value of everything the player has built (for the investor rule).
+pub fn Economy.asset_value(mut e: Economy, v: u64) { e.assets = v }
+
+/// Building price in money.
+pub fn Economy.cost(kind: u32) -> u64 {
+    match kind {
+        1 => 2
+        2 => 10
+        3 => 12
+        4 => 40
+        5 => 6
+        6 => 15
+        7 => 30
+        8 => 45
+        9 => 60
+        10 => 80
+        11 => 600
+        12 => 900
+        13 => 20
+        14 => 1500
+        15 => 2500
+        16 => 6000
+        _ => 0
+    }
+}
+
+pub fn ec_kind_name(kind: u32) -> str {
+    match kind {
+        1 => "Belt"
+        2 => "Splitter"
+        3 => "Tunnel"
+        4 => "Sorter"
+        5 => "Express Belt"
+        6 => "Extractor"
+        7 => "Furnace"
+        8 => "Press"
+        9 => "Lathe"
+        10 => "Loom"
+        11 => "Assembler"
+        12 => "Vat"
+        13 => "Depot"
+        14 => "Steam Drive"
+        15 => "Rail Depot"
+        16 => "Exhibition Hall"
+        _ => ""
+    }
+}
+
+/// The item a building consumes besides money: a Steam Drive takes one Steam Engine.
+pub fn Economy.needs_item(c: Catalog, kind: u32) -> u32 {
+    if kind == K_DRIVE { c.by_key(Catalog.key_of("steam_engine")) } else { NONE }
+}
+
+/// Query 2: `[{kind,name,cost,unlocked,needs_item,crated}]`.
+pub fn Economy.kinds_json(e: Economy, c: Catalog, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    for k in 1..KIND_COUNT {
+        if k > 1 { out.push_byte(',') }
+        out.push_str("{\"kind\":")
+        out.push_u64(k.to_u64())
+        out.push_str(",\"name\":")
+        ec_json_str(mut out, ec_kind_name(k))
+        out.push_str(",\"cost\":")
+        out.push_u64(Economy.cost(k))
+        out.push_str(",\"unlocked\":")
+        ec_json_bool(mut out, e.unlocked(k))
+        out.push_str(",\"needs_item\":")
+        out.push_u64(Economy.needs_item(c, k).to_u64())
+        out.push_str(",\"crated\":")
+        out.push_u64(e.crates[k.to_u64()].to_u64())
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+/// The fields of `px_hud` this module owns: 0, 2..11.
+pub fn Economy.hud(e: Economy, mut out: [f64]) {
+    let n = out.len()
+    if n > 0 { out[0] = e.money.to_f64() }
+    if n > 2 { out[2] = e.inventions.len().to_f64() }
+    if n > 3 { out[3] = e.own.len().to_f64() }
+    if n > 4 { out[4] = e.charter.to_f64() }
+    if n > 5 { out[5] = ec_charter_progress(e) }
+    if n > 6 { out[6] = (ec_ring_sum(e.ring_income) / 1000).to_f64() }
+    if n > 7 { out[7] = (ec_ring_sum(e.ring_roy) / 1000).to_f64() }
+    if n > 8 { out[8] = ec_stock_units(e).to_f64() }
+    if n > 9 { out[9] = e.unlocks.to_f64() }
+    if n > 10 { out[10] = ec_patentable_count(e).to_f64() }
+    if n > 11 { out[11] = if e.won { 1.0 } else { 0.0 } }
+}
+
+pub fn ec_ring_sum(r: Vec<u64>) -> u64 {
+    let s: u64 = 0
+    for x in r { s = s.saturating_add(x) }
+    s
+}
+
+pub fn ec_stock_units(e: Economy) -> u64 {
+    let s: u64 = 0
+    for x in e.stock { s += x.to_u64() }
+    s
+}
+
+/// Once per tick.
+pub fn Economy.step(mut e: Economy, mut c: Catalog) {
+    ec_grow(mut e, c.len())
+    ec_resolve_goals(mut e, c)
+    e.tick += 1
+    if e.tick % 10 == 0 { ec_flush_sold(mut e) }
+    if e.tick % 20 == 0 {
+        let s = e.tick / 20 % 60
+        // The slot about to fill is the one a minute old.
+        e.ring_income[s] = 0
+        e.ring_roy[s] = 0
+        ec_market_recover(mut e)
+        ec_royalties(mut e, c)
+        ec_rivals_second(mut e, c)
+        ec_contracts_second(mut e, c)
+        ec_investor(mut e, c)
+    }
+    if e.tick % 1200 == 0 { ec_series_push(mut e) }
+    ec_charter_check(mut e, c)
+}

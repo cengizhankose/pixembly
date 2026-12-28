@@ -1,0 +1,106 @@
+/// Customer contracts: up to three offers for goods you have made, paid well above market.
+namespace pix
+
+pub const CONTRACT_SLOTS: u64 = 3
+pub const CUSTOMERS: u32 = 10
+
+pub fn ec_customer(i: u32) -> str {
+    match i {
+        0 => "Mr. Hobbs"
+        1 => "Mrs. Leland"
+        2 => "Capt. Doyle"
+        3 => "Brindle & Co."
+        4 => "Rev. Ashby"
+        5 => "Lady Fenwick"
+        6 => "Dr. Ormond"
+        7 => "Harrow Rail Co."
+        8 => "Mr. Quill"
+        _ => "Widow Pratt"
+    }
+}
+
+priv fn ec_contract_has(e: Economy, item: u32) -> bool {
+    for ct in e.contracts {
+        if ct.item == item { return true }
+    }
+    false
+}
+
+priv fn ec_contract_offer(mut e: Economy, c: Catalog, s: u64) {
+    let n = e.inventions.len()
+    if n == 0 { return }
+    let span = std.num.min(n, 8).to_u32()
+    let item = NONE
+    for _ in 0..8 {
+        let k = n - 1 - ec_rand(mut e, span).to_u64()
+        let cand = e.inventions[k]
+        if cand < c.len() && !ec_contract_has(e, cand) {
+            item = cand
+            break
+        }
+    }
+    if item == NONE { return }
+    let need = 10 + ec_rand(mut e, 31)
+    let unit = ec_value(c, item) * 10 * (160 + ec_rand(mut e, 61)).to_u64()
+    let customer = ec_rand(mut e, CUSTOMERS)
+    let until = e.tick + 7200 + ec_rand(mut e, 4801).to_u64()
+    e.contracts[s] = Contract { item, customer, need, have: 0, unit, accepted: false, until }
+    e.emit(EV_CONTRACT_NEW, s.to_i32(), item.to_i32(), 0, 0, 0)
+}
+
+priv fn ec_contract_clear(mut e: Economy, s: u64) {
+    let wait = 1200 + ec_rand(mut e, 1200).to_u64()
+    e.contracts[s] = Contract { item: NONE, customer: 0, need: 0, have: 0, unit: 0, accepted: false, until: e.tick + wait }
+}
+
+/// Once a second: new offers in empty slots, unaccepted offers lapse.
+pub fn ec_contracts_second(mut e: Economy, c: Catalog) {
+    for s in 0..CONTRACT_SLOTS {
+        let item = e.contracts[s].item
+        if e.tick < e.contracts[s].until { continue }
+        if item == NONE {
+            ec_contract_offer(mut e, c, s)
+        } else if !e.contracts[s].accepted {
+            e.emit(EV_CONTRACT_LOST, s.to_i32(), item.to_i32(), 0, 0, 0)
+            ec_contract_clear(mut e, s)
+        }
+    }
+}
+
+/// A depot delivery an accepted contract still needs: each piece is paid at the contract price, and
+/// the last one closes the contract (event 9 carries the whole pay).
+pub fn ec_contract_takes(mut e: Economy, item: u32) -> bool {
+    for s in 0..CONTRACT_SLOTS {
+        if e.contracts[s].accepted && e.contracts[s].item == item && e.contracts[s].have < e.contracts[s].need {
+            e.contracts[s].have += 1
+            let unit = e.contracts[s].unit
+            ec_gain(mut e, unit)
+            if e.contracts[s].have >= e.contracts[s].need {
+                let pay = unit.saturating_mul(e.contracts[s].need.to_u64())
+                e.emit(EV_CONTRACT_DONE, s.to_i32(), ec_i32(pay / 1000), 0, 0, 0)
+                ec_contract_clear(mut e, s)
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Command 24.
+pub fn ec_cmd_accept(mut e: Economy, slot: i32) -> i32 {
+    if slot < 0 || slot.to_u64() >= CONTRACT_SLOTS { return ERR_ARGUMENT }
+    let s = slot.to_u64()
+    if e.contracts[s].item == NONE { return ERR_NOTHING }
+    if e.contracts[s].accepted { return ERR_ALREADY }
+    e.contracts[s].accepted = true
+    0
+}
+
+/// Command 25: refuses an offer or abandons an accepted contract.
+pub fn ec_cmd_decline(mut e: Economy, slot: i32) -> i32 {
+    if slot < 0 || slot.to_u64() >= CONTRACT_SLOTS { return ERR_ARGUMENT }
+    let s = slot.to_u64()
+    if e.contracts[s].item == NONE { return ERR_NOTHING }
+    ec_contract_clear(mut e, s)
+    0
+}

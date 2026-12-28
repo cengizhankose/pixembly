@@ -1,0 +1,394 @@
+namespace pix
+
+priv fn ct_t_idx(c: Catalog, id: str) -> u32 { c.by_key(ct_fnv(id)) }
+
+@overflow(wrap)
+priv fn ct_t_rng(s: u64) -> u64 {
+    let x = if s == 0 { 0x9e37_79b9_7f4a_7c15u64 } else { s }
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x ^ (x << 17)
+}
+
+/// One random craft on a random machine with random known non-scrap inputs. Returns the new seed.
+priv fn ct_t_step(mut c: Catalog, s: u64, mut outs: Set<u32>) -> u64 {
+    let s1 = ct_t_rng(s)
+    let s2 = ct_t_rng(s1)
+    let s3 = ct_t_rng(s2)
+    let m = K_FURNACE + (s1 % 6).to_u32()
+    let n = c.len().to_u64()
+    let a = (s2 % n).to_u32()
+    let b = (s3 % n).to_u32()
+    if a == CT_SCRAP || b == CT_SCRAP { return s3 }
+    let out = c.craft(m, a, b)
+    if out != CT_SCRAP { outs.insert(out) }
+    s3
+}
+
+priv fn ct_t_explore(mut c: Catalog, crafts: u32, seed: u64) -> u64 {
+    let outs: Set<u32> = Set.new()
+    let s = seed
+    for _ in 0..crafts { s = ct_t_step(mut c, s, mut outs) }
+    outs.len()
+}
+
+priv fn ct_t_words_ok(name: str) -> bool {
+    if name.len() < 3 || name.len() > 28 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 || b > 126 { return false }
+    }
+    let words = name.split(" ")
+    for i in 0..words.len() {
+        if words[i].is_empty() { return false }
+        for j in (i + 1)..words.len() {
+            if words[i] == words[j] { return false }
+        }
+    }
+    true
+}
+
+test "raw resources come first in contract order" {
+    let c = Catalog.new()
+    let ids = ["iron_ore", "copper_ore", "coal", "stone", "log", "cotton", "sand", "clay"]
+    for i in 0..8u64 {
+        assert ct_t_idx(c, ids[i]) == i.to_u32()
+        assert c.item(i.to_u32()).value == 2
+        assert c.item(i.to_u32()).tier == 0
+        assert c.item(i.to_u32()).machine == 0
+    }
+    assert c.item(CT_SCRAP).scrap
+    assert c.item(CT_SCRAP).value == 1
+    assert c.item(CT_SCRAP).shape == CT_F_SLAG
+    assert Catalog.key_of("iron_ingot") == c.item(ct_t_idx(c, "iron_ingot")).key
+}
+
+test "curated values match the published numbers" {
+    let c = Catalog.new()
+    assert c.item(ct_t_idx(c, "iron_ingot")).value == 4
+    assert c.item(ct_t_idx(c, "iron_plate")).value == 8
+    assert c.item(ct_t_idx(c, "gearbox")).value == 34
+    assert c.item(ct_t_idx(c, "steam_engine")).value == 109
+    assert c.item(ct_t_idx(c, "locomotive")).value == 163
+}
+
+test "every curated recipe has a valid shape, a unique key and still makes its item" {
+    let c = Catalog.new()
+    let n = c.curated()
+    assert n > 100
+    let names: Set<str> = Set.new()
+    for i in 0..n {
+        let it = c.item(i)
+        assert it.shape < CT_F_COUNT
+        assert c.by_key(it.key) == i
+        assert names.insert(it.name.clone())
+        assert ct_t_words_ok(it.name)
+        assert it.value > 0
+        let m = it.machine
+        let ia = it.a
+        let ib = it.b
+        let tier = it.tier
+        if m != 0 {
+            assert ct_is_machine(m)
+            assert tier >= 1
+            assert c.known(m, ia, ib) == i
+            if ib != NONE { assert c.craft(m, ib, ia) == i }
+        }
+    }
+    assert c.len() == n
+}
+
+test "charter items are reachable from raw resources" {
+    let c = Catalog.new()
+    let reach: Vec<bool> = Vec.filled<bool>(c.len().to_u64(), false)
+    for i in 0..RAW_COUNT { reach[i.to_u64()] = true }
+    // Curated recipes only use earlier entries, so one pass in order settles it.
+    for i in 0..c.len() {
+        let it = c.item(i)
+        if it.machine == 0 { continue }
+        reach[i.to_u64()] = reach[it.a.to_u64()] && (it.b == NONE || reach[it.b.to_u64()])
+    }
+    let goals = ["iron_ingot", "iron_plate", "iron_rod", "cloth", "plank", "gearbox", "crate", "steam_engine", "power_loom", "locomotive"]
+    for g in goals {
+        let i = ct_t_idx(c, g)
+        assert i != NONE
+        assert reach[i.to_u64()]
+    }
+    // Nothing curated is unreachable.
+    for i in 0..c.curated() {
+        if i != CT_SCRAP { assert reach[i.to_u64()] }
+    }
+}
+
+test "craft is commutative and total" {
+    let c = Catalog.new()
+    let d = Catalog.new()
+    let s: u64 = 77
+    for _ in 0..400u32 {
+        s = ct_t_rng(s)
+        let a = (s % c.curated().to_u64()).to_u32()
+        s = ct_t_rng(s)
+        let b = (s % c.curated().to_u64()).to_u32()
+        for m in [K_ASSEMBLER, K_VAT] {
+            let x = c.craft(m, a, b)
+            let y = d.craft(m, b, a)
+            assert c.item(x).key == d.item(y).key
+            assert c.item(x).name == d.item(y).name
+            assert c.craft(m, b, a) == x
+        }
+    }
+    assert c.craft(3, 0, 1) == CT_SCRAP
+    assert c.craft(K_FURNACE, 999_999, NONE) == CT_SCRAP
+    assert c.craft(K_VAT, 0, NONE) == CT_SCRAP
+    assert c.craft(K_VAT, 0, 999_999) == CT_SCRAP
+    assert c.craft(K_ASSEMBLER, CT_SCRAP, 9) == CT_SCRAP
+}
+
+test "known and hint never create anything" {
+    let c = Catalog.new()
+    let loco = ct_t_idx(c, "locomotive")
+    let lamp = ct_t_idx(c, "oil_lamp")
+    let n = c.len()
+    assert c.known(K_ASSEMBLER, loco, lamp) == NONE
+    assert !c.hint(K_ASSEMBLER, loco, lamp)
+    assert c.len() == n
+    let x = c.craft(K_ASSEMBLER, lamp, loco)
+    assert x == n
+    assert c.known(K_ASSEMBLER, loco, lamp) == x
+    assert c.hint(K_ASSEMBLER, loco, lamp)
+    assert c.hint(K_FURNACE, 0, NONE)
+    assert c.known(K_PRESS, ct_t_idx(c, "cotton"), NONE) == CT_SCRAP
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ct_t_hits(mut c: Catalog, a: u32, b: u32) -> u32 {
+    let t: u32 = 0
+    for _ in 0..1000u32 {
+        t = t | c.craft(K_ASSEMBLER, a, b)
+        t = t | c.craft(K_FURNACE, a, NONE)
+    }
+    t
+}
+
+test "a known recipe costs no allocation" {
+    let c = Catalog.new()
+    let gear = ct_t_idx(c, "gear")
+    let loco = ct_t_idx(c, "locomotive")
+    let _ = c.craft(K_ASSEMBLER, gear, loco)
+    let _ = c.craft(K_FURNACE, gear, NONE)
+    let n = c.len()
+    let _ = ct_t_hits(mut c, gear, loco)
+    assert c.len() == n
+}
+
+test "random crafts never trap and give sound items" {
+    let c = Catalog.new()
+    let outs: Set<u32> = Set.new()
+    let s: u64 = 12345
+    for _ in 0..4000u32 { s = ct_t_step(mut c, s, mut outs) }
+    for i in 0..c.len() {
+        let it = c.item(i)
+        assert ct_t_words_ok(it.name)
+        assert it.value > 0
+        assert it.shape < CT_F_COUNT
+        assert ct_brightness(it.c0) >= 100 || i < c.curated()
+        if i >= c.curated() {
+            let ia = c.item(it.a)
+            assert it.value > ia.value
+            assert it.tier > ia.tier
+            if it.b != NONE { assert it.value > c.item(it.b).value }
+        }
+    }
+}
+
+test "exploring 3000 crafts finds at least 1000 distinct items" {
+    let c = Catalog.new()
+    let found = ct_t_explore(mut c, 3000, 99)
+    let _ = dbg(found)
+    let _ = dbg(c.marked_count())
+    let _ = dbg(c.len() - c.curated())
+    assert found >= 1000
+}
+
+/// Steps until a machine fed its own output stops changing it (or makes Scrap).
+priv fn ct_t_chain(mut c: Catalog, m: u32, start: u32, other: u32) -> u32 {
+    let x = start
+    for step in 0..12u32 {
+        let y = if other == NONE { c.craft(m, x, x) } else { c.craft(m, x, other) }
+        if y == x || y == CT_SCRAP { return step }
+        x = y
+    }
+    99
+}
+
+test "no machine loops on its own output" {
+    let c = Catalog.new()
+    let _ = ct_t_explore(mut c, 1500, 5)
+    let n = c.len()
+    let worst: u32 = 0
+    for i in 0..n {
+        if i == CT_SCRAP { continue }
+        for m in [K_FURNACE, K_PRESS, K_LATHE, K_LOOM] {
+            worst = std.num.max(worst, ct_t_chain(mut c, m, i, NONE))
+        }
+        for m in [K_ASSEMBLER, K_VAT] {
+            worst = std.num.max(worst, ct_t_chain(mut c, m, i, NONE))
+            let other = (i * 7 + 3) % n
+            if other != CT_SCRAP { worst = std.num.max(worst, ct_t_chain(mut c, m, i, other)) }
+        }
+    }
+    let _ = dbg(worst)
+    assert worst <= 6
+}
+
+priv fn ct_t_same_items(a: Catalog, b: Catalog) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a.item(i)
+        let j = b.by_key(x.key)
+        if j == NONE { return false }
+        let y = b.item(j)
+        if x.name != y.name || x.shape != y.shape || x.c0 != y.c0 || x.c1 != y.c1 || x.c2 != y.c2 { return false }
+        if x.tier != y.tier || x.value != y.value || x.family != y.family { return false }
+    }
+    true
+}
+
+test "discovery order changes no key, name, look, tier or value" {
+    let a = Catalog.new()
+    let _ = ct_t_explore(mut a, 1500, 2024)
+    // Replay every invention of `a` in another order: newest first whenever its inputs exist.
+    let b = Catalog.new()
+    let pending: Vec<u32> = []
+    for i in a.curated()..a.len() { pending.push(i) }
+    let left = pending.len()
+    loop (round: u32 = 0) {
+        if left == 0 || round > 200 { break }
+        let i = pending.len()
+        while i > 0 {
+            i -= 1
+            let x = pending[i]
+            if x == NONE { continue }
+            let it = a.item(x)
+            let ka = a.item(it.a).key
+            let ib = b.by_key(ka)
+            let jb = if it.b == NONE { NONE } else { b.by_key(a.item(it.b).key) }
+            if ib == NONE || (it.b != NONE && jb == NONE) { continue }
+            let y = b.craft(it.machine, if it.b == NONE { ib } else { jb }, if it.b == NONE { NONE } else { ib })
+            assert b.item(y).key == it.key
+            pending[i] = NONE
+            left -= 1
+        }
+        continue(round + 1)
+    }
+    assert left == 0
+    assert ct_t_same_items(a, b)
+}
+
+test "a save round trip rebuilds the same catalog" {
+    let a = Catalog.new()
+    let _ = ct_t_explore(mut a, 800, 31)
+    let out = std.bytes.Bytes.new()
+    a.write(mut out)
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    assert bytes.len() < 16 + 9 * a.discoveries().to_u64() + 1
+    let r = Reader.new(bytes.clone())
+    let .Some(b) = Catalog.read(mut r) else { fail NotFound {} }
+    assert ct_t_same_items(a, b)
+    assert b.discoveries() == a.discoveries()
+}
+
+test "a damaged save gives None" {
+    let a = Catalog.new()
+    let _ = ct_t_explore(mut a, 300, 8)
+    let out = std.bytes.Bytes.new()
+    a.write(mut out)
+    let good = std.bytes.Bytes.into_vec(move out)
+    // Cut short.
+    let short = good.slice(0, good.len() - 3)
+    let r1 = Reader.new(move short)
+    assert Catalog.read(mut r1).is_none()
+    // One byte changed anywhere in the recipes.
+    let flipped = good.clone()
+    flipped[20] = flipped[20] ^ 0x40
+    let r2 = Reader.new(move flipped)
+    assert Catalog.read(mut r2).is_none()
+    // A forged recipe with a valid checksum: a curated item made again, not an invention.
+    let forged = std.bytes.Bytes.new()
+    forged.push_u32_le(0x5458_4350)
+    forged.push_u32_le(1)
+    forged.push_u32_le(1)
+    forged.push_byte(K_FURNACE.to_u8())
+    forged.push_u32_le(0)
+    forged.push_u32_le(NONE)
+    let h = ct_fnv_u64(ct_fnv_step(CT_FNV_SEED, K_FURNACE.to_u64()), NONE.to_u64())
+    forged.push_u32_le((h & 0xffff_ffff).to_u32())
+    let r3 = Reader.new(std.bytes.Bytes.into_vec(move forged))
+    assert Catalog.read(mut r3).is_none()
+    // Garbage.
+    let r4 = Reader.new([1, 2, 3])
+    assert Catalog.read(mut r4).is_none()
+    let empty = Catalog.new()
+    let e = std.bytes.Bytes.new()
+    empty.write(mut e)
+    let r5 = Reader.new(std.bytes.Bytes.into_vec(move e))
+    assert Catalog.read(mut r5).is_some()
+}
+
+test "ticks stay between 30 and 200" {
+    let c = Catalog.new()
+    assert c.ticks(K_FURNACE, ct_t_idx(c, "iron_ingot")) == 40
+    for m in K_FURNACE..(K_VAT + 1) {
+        for i in 0..c.len() {
+            let t = c.ticks(m, i)
+            assert t >= 30 && t <= 200
+        }
+        assert c.ticks(m, NONE) >= 30
+    }
+}
+
+test "value saturates instead of overflowing" {
+    assert ct_value(std.u64.MAX, 3) == std.u64.MAX
+    assert ct_value(std.u64.MAX - 10, 40) == std.u64.MAX
+    assert ct_value(std.u64.MAX / 2, 40) > std.u64.MAX / 2
+    assert ct_value(2, 1) == 4
+}
+
+/// Prints sample inventions for reading: `blood test -k "sample names" --show-output`.
+test "sample names" {
+    let c = Catalog.new()
+    let _ = ct_t_explore(mut c, 2500, 4242)
+    let n = c.len() - c.curated()
+    let step = std.num.max(n / 60, 1u32)
+    let i = c.curated()
+    while i < c.len() {
+        let it = c.item(i)
+        let line: str = it.name.clone()
+        line.push("  <=  ")
+        line.push(ct_t_mname(it.machine))
+        line.push("(")
+        line.push(c.item(it.a).name)
+        if it.b != NONE {
+            line.push(" + ")
+            line.push(c.item(it.b).name)
+        }
+        line.push(")  t")
+        line.push_u64(it.tier.to_u64())
+        line.push(" v")
+        line.push_u64(it.value)
+        let _ = dbg(line)
+        i += step
+    }
+    assert n > 0
+}
+
+priv fn ct_t_mname(m: u32) -> str {
+    match m {
+        7 => "Furnace"
+        8 => "Press"
+        9 => "Lathe"
+        10 => "Loom"
+        11 => "Assembler"
+        _ => "Vat"
+    }
+}

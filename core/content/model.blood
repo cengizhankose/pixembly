@@ -1,0 +1,298 @@
+/// Hidden item properties, hashing, value and colour arithmetic for the catalog.
+namespace pix
+
+// Materials. Bit `1 << mat` in `CtProps.mats`.
+pub const CT_M_NONE: u32 = 0
+pub const CT_M_IRON: u32 = 1
+pub const CT_M_STEEL: u32 = 2
+pub const CT_M_COPPER: u32 = 3
+pub const CT_M_BRASS: u32 = 4
+pub const CT_M_WOOD: u32 = 5
+pub const CT_M_STONE: u32 = 6
+pub const CT_M_CLAY: u32 = 7
+pub const CT_M_CERAMIC: u32 = 8
+pub const CT_M_GLASS: u32 = 9
+pub const CT_M_SAND: u32 = 10
+pub const CT_M_COTTON: u32 = 11
+pub const CT_M_COAL: u32 = 12
+pub const CT_M_PAPER: u32 = 13
+pub const CT_M_CHEMICAL: u32 = 14
+pub const CT_M_COUNT: u32 = 15
+
+// Forms are the icon shapes of docs/WEB.md.
+pub const CT_F_ORE: u32 = 0
+pub const CT_F_CHUNK: u32 = 1
+pub const CT_F_LOG: u32 = 2
+pub const CT_F_FIBER: u32 = 3
+pub const CT_F_INGOT: u32 = 4
+pub const CT_F_PLATE: u32 = 5
+pub const CT_F_ROD: u32 = 6
+pub const CT_F_PIPE: u32 = 7
+pub const CT_F_SCREW: u32 = 8
+pub const CT_F_COIL: u32 = 9
+pub const CT_F_GEAR: u32 = 10
+pub const CT_F_BRICK: u32 = 11
+pub const CT_F_WALL: u32 = 12
+pub const CT_F_PLANK: u32 = 13
+pub const CT_F_CLOTH: u32 = 14
+pub const CT_F_DEVICE: u32 = 15
+pub const CT_F_TANK: u32 = 16
+pub const CT_F_CRATE: u32 = 17
+pub const CT_F_POWDER: u32 = 18
+pub const CT_F_PANE: u32 = 19
+pub const CT_F_BOTTLE: u32 = 20
+pub const CT_F_BLOCK: u32 = 21
+pub const CT_F_ENGINE: u32 = 22
+pub const CT_F_VEHICLE: u32 = 23
+pub const CT_F_FRAME: u32 = 24
+pub const CT_F_INSTRUMENT: u32 = 25
+pub const CT_F_GARMENT: u32 = 26
+pub const CT_F_WHEEL: u32 = 27
+pub const CT_F_LAMP: u32 = 28
+pub const CT_F_CLOCK: u32 = 29
+pub const CT_F_SLAG: u32 = 30
+pub const CT_F_BOAT: u32 = 31
+pub const CT_F_COUNT: u32 = 32
+
+// Traits.
+pub const CT_T_HOT: u32 = 1
+pub const CT_T_SHARP: u32 = 2
+pub const CT_T_WOVEN: u32 = 4
+pub const CT_T_WOUND: u32 = 8
+pub const CT_T_HOLLOW: u32 = 16
+pub const CT_T_GEARED: u32 = 32
+pub const CT_T_POWERED: u32 = 64
+pub const CT_T_OPTICAL: u32 = 128
+pub const CT_T_MUSICAL: u32 = 256
+pub const CT_T_EXPLOSIVE: u32 = 512
+pub const CT_T_COLOURED: u32 = 1024
+pub const CT_T_WRITTEN: u32 = 2048
+pub const CT_T_WHEELED: u32 = 4096
+pub const CT_T_FLOATING: u32 = 8192
+pub const CT_T_ELECTRIC: u32 = 16384
+pub const CT_T_BRIGHT: u32 = 32768
+pub const CT_T_FINE: u32 = 65536
+pub const CT_T_PAIRED: u32 = 131072
+
+// Single-machine work already done to an item; each happens at most once.
+pub const CT_W_FURNACE: u32 = 1
+pub const CT_W_PRESS: u32 = 2
+pub const CT_W_LATHE: u32 = 4
+pub const CT_W_LOOM: u32 = 8
+pub const CT_W_VAT: u32 = 16
+
+// Dye hues.
+pub const CT_H_NONE: u32 = 0
+pub const CT_H_RED: u32 = 1
+pub const CT_H_BLUE: u32 = 2
+pub const CT_H_YELLOW: u32 = 3
+pub const CT_H_GREEN: u32 = 4
+pub const CT_H_PURPLE: u32 = 5
+pub const CT_H_ORANGE: u32 = 6
+pub const CT_H_BLACK: u32 = 7
+pub const CT_H_WHITE: u32 = 8
+pub const CT_H_BROWN: u32 = 9
+
+/// What the invention engine knows about an item beyond the public `Item`.
+@derive(Copy, Eq)
+pub struct CtProps {
+    pub mat: u32
+    pub form: u32
+    pub traits: u32
+    /// Every material in the item, one bit per material.
+    pub mats: u32
+    pub work: u32
+    /// Material of the vat treatment when `work` has `CT_W_VAT`.
+    pub treat: u32
+    pub hue: u32
+    /// Parts fitted by the assembler, one bit per form.
+    pub fits: u32
+    // Naming hints only (not part of what the item is): what the last step added.
+    pub fresh: u32
+    pub lastwork: u32
+    /// Form + 1 of the last part fitted, 0 for none.
+    pub lastfit: u32
+}
+
+pub fn ct_props(mat: u32, form: u32, traits: u32) -> CtProps {
+    CtProps { mat, form, traits, mats: 1u32 << mat, work: 0, treat: 0, hue: 0, fits: 0, fresh: 0, lastwork: 0, lastfit: 0 }
+}
+
+/// Whether two items are the same thing (naming hints aside).
+pub fn ct_same(a: CtProps, b: CtProps) -> bool {
+    a.mat == b.mat && a.form == b.form && a.traits == b.traits && a.mats == b.mats && a.work == b.work && a.treat == b.treat && a.hue == b.hue && a.fits == b.fits
+}
+
+pub fn ct_has(p: CtProps, t: u32) -> bool { (p.traits & t) != 0 }
+
+/// Traits that say what a thing does; the others (hot, hollow, woven, coloured) only describe it.
+pub const CT_FUNCTIONAL: u32 = 64 | 16384 | 128 | 256 | 512 | 32768 | 8 | 32 | 4096 | 8192 | 2048 | 2 | 65536
+
+pub fn ct_is_metal(mat: u32) -> bool { mat >= CT_M_IRON && mat <= CT_M_BRASS }
+
+/// 0 raw stuff, 1 parts, 2 goods, 3 machines, 4 big machines.
+pub fn ct_rank(form: u32) -> u32 {
+    if form == CT_F_ORE || form == CT_F_CHUNK || form == CT_F_LOG || form == CT_F_FIBER || form == CT_F_POWDER || form == CT_F_SLAG {
+        return 0
+    }
+    if form == CT_F_WALL || form == CT_F_CRATE || form == CT_F_FRAME || form == CT_F_GARMENT || form == CT_F_TANK || form == CT_F_LAMP {
+        return 2
+    }
+    if form == CT_F_DEVICE || form == CT_F_INSTRUMENT || form == CT_F_CLOCK { return 3 }
+    if form == CT_F_ENGINE || form == CT_F_VEHICLE || form == CT_F_BOAT { return 4 }
+    1
+}
+
+/// Traits every item of a form has.
+pub fn ct_form_traits(form: u32) -> u32 {
+    if form == CT_F_GEAR { return CT_T_GEARED }
+    if form == CT_F_WHEEL || form == CT_F_VEHICLE { return CT_T_WHEELED }
+    if form == CT_F_COIL { return CT_T_WOUND }
+    if form == CT_F_PIPE || form == CT_F_TANK || form == CT_F_BOTTLE { return CT_T_HOLLOW }
+    if form == CT_F_CLOTH || form == CT_F_GARMENT { return CT_T_WOVEN }
+    if form == CT_F_ENGINE { return CT_T_POWERED | CT_T_HOT }
+    if form == CT_F_BOAT { return CT_T_FLOATING }
+    if form == CT_F_LAMP { return CT_T_BRIGHT }
+    if form == CT_F_CLOCK { return CT_T_GEARED | CT_T_WOUND }
+    0
+}
+
+pub fn ct_mix_hue(a: u32, b: u32) -> u32 {
+    if a == CT_H_NONE { return b }
+    if b == CT_H_NONE || a == b { return a }
+    if a == CT_H_BLACK || b == CT_H_BLACK { return CT_H_BLACK }
+    if a == CT_H_WHITE { return b }
+    if b == CT_H_WHITE { return a }
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    if lo == CT_H_RED && hi == CT_H_BLUE { return CT_H_PURPLE }
+    if lo == CT_H_BLUE && hi == CT_H_YELLOW { return CT_H_GREEN }
+    if lo == CT_H_RED && hi == CT_H_YELLOW { return CT_H_ORANGE }
+    CT_H_BROWN
+}
+
+// Hashing.
+
+@overflow(wrap)
+pub fn ct_fnv_step(h: u64, byte: u64) -> u64 { (h ^ byte) * 0x0100_0000_01b3 }
+
+pub const CT_FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325
+
+/// FNV-1a 64 of ASCII text: the key of a raw or curated item.
+pub fn ct_fnv(s: str) -> u64 {
+    let h = CT_FNV_SEED
+    for i in 0..s.len() { h = ct_fnv_step(h, s.byte(i).to_u64()) }
+    h
+}
+
+pub fn ct_fnv_u64(h: u64, v: u64) -> u64 {
+    let x = h
+    for i in 0..8u64 { x = ct_fnv_step(x, (v >> (i * 8)) & 0xff) }
+    x
+}
+
+/// Key of an invention: FNV-1a over the machine and the sorted input keys.
+pub fn ct_invention_key(machine: u32, ka: u64, kb: u64, two: bool) -> u64 {
+    let h = ct_fnv_step(CT_FNV_SEED, machine.to_u64())
+    if !two { return ct_fnv_u64(h, ka) }
+    let lo = std.num.min(ka, kb)
+    let hi = std.num.max(ka, kb)
+    ct_fnv_u64(ct_fnv_u64(h, lo), hi)
+}
+
+/// splitmix64 finaliser: good bits for choices made from a key.
+@overflow(wrap)
+pub fn ct_mix(x: u64) -> u64 {
+    let z = x + 0x9e37_79b9_7f4a_7c15
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+@overflow(wrap)
+pub fn ct_pick(h: u64, salt: u64, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    ct_mix(h ^ (salt * 0x9e37_79b9_7f4a_7c15)) % n
+}
+
+// Value and tier.
+
+pub fn ct_sat_add(a: u64, b: u64) -> u64 { a.checked_add(b) ?? std.u64.MAX }
+
+pub fn ct_sat_mul(a: u64, b: u64) -> u64 { a.checked_mul(b) ?? std.u64.MAX }
+
+/// Value of an item made from inputs worth `sum` at `tier`: always more than the inputs, by a share
+/// that shrinks with tier, so a long single chain grows polynomially instead of exponentially.
+pub fn ct_value(sum: u64, tier: u32) -> u64 {
+    let t = tier.to_u64()
+    let gain = ct_sat_mul(sum, 4) / (t + 8)
+    ct_sat_add(ct_sat_add(sum, gain), 1 + t)
+}
+
+// Colours, 0xRRGGBB.
+
+pub fn ct_r(c: u32) -> u32 { (c >> 16) & 255 }
+pub fn ct_g(c: u32) -> u32 { (c >> 8) & 255 }
+pub fn ct_b(c: u32) -> u32 { c & 255 }
+pub fn ct_rgb(r: u32, g: u32, b: u32) -> u32 { (std.num.min(r, 255u32) << 16) | (std.num.min(g, 255u32) << 8) | std.num.min(b, 255u32) }
+
+/// Weighted average of two colours.
+pub fn ct_blend(x: u32, wx: u32, y: u32, wy: u32) -> u32 {
+    let w = wx + wy
+    if w == 0 { return x }
+    ct_rgb((ct_r(x) * wx + ct_r(y) * wy) / w, (ct_g(x) * wx + ct_g(y) * wy) / w, (ct_b(x) * wx + ct_b(y) * wy) / w)
+}
+
+/// Towards white by `pct` percent.
+pub fn ct_lighten(c: u32, pct: u32) -> u32 { ct_blend(c, 100 - std.num.min(pct, 100u32), 0xffffff, std.num.min(pct, 100u32)) }
+
+/// Towards black by `pct` percent.
+pub fn ct_darken(c: u32, pct: u32) -> u32 { ct_blend(c, 100 - std.num.min(pct, 100u32), 0, std.num.min(pct, 100u32)) }
+
+/// Perceived brightness 0..255.
+pub fn ct_brightness(c: u32) -> u32 { (ct_r(c) * 299 + ct_g(c) * 587 + ct_b(c) * 114) / 1000 }
+
+/// Lightens until the colour reads against the navy background (#1c1d2b).
+pub fn ct_readable(c: u32, least: u32) -> u32 {
+    let x = c
+    for _ in 0..12u32 {
+        if ct_brightness(x) >= least { return x }
+        x = ct_lighten(x, 12)
+    }
+    x
+}
+
+pub fn ct_mat_colour(mat: u32) -> u32 {
+    match mat {
+        1 => 0x8f9bab
+        2 => 0x5f8fc0
+        3 => 0xe0782a
+        4 => 0xd8b040
+        5 => 0xc08040
+        6 => 0x9aa3ad
+        7 => 0xb86a4a
+        8 => 0xe8dcc8
+        9 => 0x8ad8e8
+        10 => 0xe0c890
+        11 => 0xd8cdb0
+        12 => 0x6a6e80
+        13 => 0xece4cc
+        14 => 0x7ac070
+        _ => 0x9a9aa8
+    }
+}
+
+pub fn ct_hue_colour(hue: u32) -> u32 {
+    match hue {
+        1 => 0xd84a3a
+        2 => 0x4a7ad8
+        3 => 0xe8c840
+        4 => 0x4ab060
+        5 => 0xa060c8
+        6 => 0xe88a30
+        7 => 0x6a6e80
+        8 => 0xf0f0ea
+        9 => 0xa87048
+        _ => 0x9a9aa8
+    }
+}

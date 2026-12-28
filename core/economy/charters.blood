@@ -1,0 +1,169 @@
+/// The eight charters: story, goals as data, unlocks and bonuses.
+namespace pix
+
+pub const GOAL_NONE: u32 = 0
+pub const GOAL_ITEM: u32 = 1
+pub const GOAL_PATENTS: u32 = 2
+pub const GOAL_EXHIBITS: u32 = 3
+pub const GOAL_JURY: u32 = 4
+
+pub fn ec_charter_title(n: u32) -> str {
+    match n {
+        1 => "Open for Business"
+        2 => "The Toolmaker"
+        3 => "Cottage Industry"
+        4 => "The Works"
+        5 => "Age of Steam"
+        6 => "Dark Satanic Mills"
+        7 => "The Iron Road"
+        8 => "The Great Exhibition"
+        _ => "Endless Enterprise"
+    }
+}
+
+pub fn ec_charter_text(n: u32) -> str {
+    match n {
+        1 => "The Board of Trade grants you a modest plot and a modest purse. Deliver ten iron ingots to your depot, and the bankers shall take you seriously."
+        2 => "Every mill in the county cries out for plate and rod. Supply them, and secure a patent before some sharper fellow files first."
+        3 => "The weavers and joiners of the valley await honest work. Cloth and planks, sir, and three patents to your name."
+        4 => "Men of capital speak of the Works with envy. Gearboxes and crates by the dozen, and six patents, shall make it so."
+        5 => "Steam is loose upon the land. Build three engines and hold ten patents, and the age is yours."
+        6 => "The poets despair while the shareholders rejoice. Three power looms and fifteen patents shall darken the sky above your mills."
+        7 => "A railway is a promise made in iron. Deliver three locomotives, hold twenty patents, and the line shall run to your door."
+        8 => "The Commissioners invite the nation's finest to the Exhibition. Show five marvels of your own patent, and outshine every rival before the jury."
+        _ => "The medals are hung and the newspapers printed. The works go on, and so do you."
+    }
+}
+
+/// Goal `g` (0..2) of charter `n`: kind, curated item id, how many.
+pub fn ec_goal(n: u32, g: u32) -> (u32, str, u32) {
+    match n * 4 + g {
+        4 => (GOAL_ITEM, "iron_ingot", 10)
+        8 => (GOAL_ITEM, "iron_plate", 10)
+        9 => (GOAL_ITEM, "iron_rod", 10)
+        10 => (GOAL_PATENTS, "", 1)
+        12 => (GOAL_ITEM, "cloth", 10)
+        13 => (GOAL_ITEM, "plank", 10)
+        14 => (GOAL_PATENTS, "", 3)
+        16 => (GOAL_ITEM, "gearbox", 8)
+        17 => (GOAL_ITEM, "crate", 8)
+        18 => (GOAL_PATENTS, "", 6)
+        20 => (GOAL_ITEM, "steam_engine", 3)
+        21 => (GOAL_PATENTS, "", 10)
+        24 => (GOAL_ITEM, "power_loom", 3)
+        25 => (GOAL_PATENTS, "", 15)
+        28 => (GOAL_ITEM, "locomotive", 3)
+        29 => (GOAL_PATENTS, "", 20)
+        32 => (GOAL_EXHIBITS, "", 5)
+        33 => (GOAL_JURY, "", 1)
+        _ => (GOAL_NONE, "", 0)
+    }
+}
+
+pub fn ec_goal_label(kind: u32, c: Catalog, item: u32) -> str {
+    match kind {
+        1 => if item < c.len() { c.item(item).name.clone() } else { "Goods" }
+        2 => "Patents held"
+        3 => "Exhibits of your own patent"
+        4 => "The jury's verdict"
+        _ => ""
+    }
+}
+
+/// Building kinds opened by completing charter `n`.
+pub fn ec_charter_unlocks(n: u32) -> u32 {
+    match n {
+        1 => ec_bit(K_PRESS) | ec_bit(K_LATHE)
+        2 => ec_bit(K_SPLITTER) | ec_bit(K_LOOM)
+        3 => ec_bit(K_ASSEMBLER) | ec_bit(K_TUNNEL)
+        4 => ec_bit(K_SORTER) | ec_bit(K_VAT) | ec_bit(K_EXPRESS)
+        5 => ec_bit(K_DRIVE)
+        6 => ec_bit(K_RAIL)
+        7 => ec_bit(K_HALL)
+        _ => 0
+    }
+}
+
+pub fn ec_charter_bonus(n: u32) -> u64 {
+    match n {
+        1 => 150
+        2 => 300
+        3 => 600
+        4 => 1200
+        5 => 2500
+        6 => 4000
+        7 => 6000
+        8 => 10000
+        _ => 0
+    }
+}
+
+/// Looks the active charter's goal items up in the catalog once per charter.
+pub fn ec_resolve_goals(mut e: Economy, c: Catalog) {
+    if e.goal_for == e.charter { return }
+    for g in 0..3u32 {
+        let (kind, id, _) = ec_goal(e.charter, g)
+        e.goal_item[g.to_u64()] = if kind == GOAL_ITEM { c.by_key(Catalog.key_of(id)) } else { NONE }
+    }
+    e.goal_for = e.charter
+}
+
+/// Have/need of goal g of the active charter.
+pub fn ec_goal_state(e: Economy, g: u32) -> (u32, u32, u32) {
+    let (kind, _, need) = ec_goal(e.charter, g)
+    let have: u32 = match kind {
+        1 => e.goal_have[g.to_u64()]
+        2 => std.num.min(e.own.len(), 1_000_000).to_u32()
+        3 => e.exhibits.len().to_u32()
+        4 => if e.won { 1 } else { 0 }
+        _ => 0
+    }
+    (kind, have, need)
+}
+
+/// A delivery the active charter still needs: counted.
+pub fn ec_charter_takes(mut e: Economy, item: u32) -> bool {
+    if e.charter > 7 { return false }
+    for g in 0..3u32 {
+        let (kind, _, need) = ec_goal(e.charter, g)
+        if kind == GOAL_ITEM && e.goal_item[g.to_u64()] == item && e.goal_have[g.to_u64()] < need {
+            e.goal_have[g.to_u64()] += 1
+            return true
+        }
+    }
+    false
+}
+
+pub fn ec_charter_progress(e: Economy) -> f64 {
+    if e.charter > 8 { return 1.0 }
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    for g in 0..3u32 {
+        let (kind, have, need) = ec_goal_state(e, g)
+        if kind != GOAL_NONE && need > 0 {
+            sum = sum + std.num.min(have, need).to_f64() / need.to_f64()
+            n = n + 1.0
+        }
+    }
+    if n == 0.0 { 0.0 } else { sum / n }
+}
+
+/// Every tick: a charter whose goals are all met pays its bonus and opens its buildings.
+pub fn ec_charter_check(mut e: Economy, c: Catalog) {
+    if e.charter > 7 { return }
+    for g in 0..3u32 {
+        let (kind, have, need) = ec_goal_state(e, g)
+        if kind != GOAL_NONE && have < need { return }
+    }
+    ec_charter_finish(mut e, c)
+}
+
+pub fn ec_charter_finish(mut e: Economy, c: Catalog) {
+    let n = e.charter
+    e.unlocks = e.unlocks | ec_charter_unlocks(n)
+    e.money = e.money.saturating_add(ec_charter_bonus(n))
+    e.emit(EV_CHARTER, n.to_i32(), 0, 0, 0, 0)
+    e.charter = n + 1
+    for g in 0..3u64 { e.goal_have[g] = 0 }
+    ec_resolve_goals(mut e, c)
+}

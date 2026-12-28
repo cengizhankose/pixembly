@@ -1,0 +1,150 @@
+/// Economy save: little-endian, versioned. `read` refuses anything damaged or out of range.
+namespace pix
+
+pub const EC_MAGIC: u32 = 0x4345_5850
+pub const EC_SAVE_VERSION: u32 = 1
+
+pub fn Economy.write(e: Economy, mut out: std.bytes.Bytes) {
+    out.push_u32_le(EC_MAGIC)
+    out.push_u32_le(EC_SAVE_VERSION)
+    out.push_u32_le(e.rng)
+    out.push_u64_le(e.tick)
+    out.push_u64_le(e.money)
+    out.push_u64_le(e.frac)
+    out.push_u32_le(e.unlocks)
+    out.push_u32_le(e.charter)
+    for x in e.goal_have { out.push_u32_le(x) }
+    for x in e.crates { out.push_u32_le(x) }
+    out.push_u32_le(e.flags.len().to_u32())
+    for i in 0..e.flags.len() {
+        out.push_byte(e.flags[i])
+        out.push_byte(e.owner[i])
+        out.push_u32_le(e.stock[i])
+        out.push_u32_le(e.demand[i])
+        out.push_u64_le(e.earned[i])
+    }
+    for x in e.fam { out.push_u32_le(x) }
+    ec_write_list(mut out, e.inventions)
+    for t in e.invented_at { out.push_u64_le(t) }
+    ec_write_list(mut out, e.own)
+    out.push_u32_le(e.max_tier)
+    for r in e.rivals {
+        out.push_u32_le(r.target)
+        out.push_u32_le(r.progress)
+        out.push_u32_le(r.patents)
+        out.push_u32_le(r.wait)
+        out.push_u32_le(r.said)
+    }
+    for ct in e.contracts {
+        out.push_u32_le(ct.item)
+        out.push_u32_le(ct.customer)
+        out.push_u32_le(ct.need)
+        out.push_u32_le(ct.have)
+        out.push_u64_le(ct.unit)
+        out.push_byte(if ct.accepted { 1 } else { 0 })
+        out.push_u64_le(ct.until)
+    }
+    ec_write_list(mut out, e.exhibits)
+    out.push_byte(if e.won { 1 } else { 0 })
+    out.push_u64_le(e.jury_at)
+    out.push_u64_le(e.assets)
+    out.push_u64_le(e.grants)
+    out.push_u64_le(e.total_earned)
+    out.push_u64_le(e.royalties_in)
+    out.push_u64_le(e.royalties_out)
+    out.push_u64_le(e.delivered)
+    for x in e.ring_income { out.push_u64_le(x) }
+    for x in e.ring_roy { out.push_u64_le(x) }
+    out.push_u64_le(e.minute_income)
+    out.push_u32_le(e.series.len().to_u32())
+    for x in e.series { out.push_u64_le(x) }
+}
+
+priv fn ec_write_list(mut out: std.bytes.Bytes, xs: Vec<u32>) {
+    out.push_u32_le(xs.len().to_u32())
+    for x in xs { out.push_u32_le(x) }
+}
+
+/// Reads a list of item indices below `n`, at most `max` long.
+priv fn ec_read_list(mut r: Reader, n: u64, max: u64) -> Option<Vec<u32>> {
+    let k = r.count(4)
+    if k > max { return .None }
+    let v: Vec<u32> = Vec.with_capacity(k)
+    for _ in 0..k {
+        let x = r.u32()
+        if x.to_u64() >= n { return .None }
+        v.push(x)
+    }
+    if r.bad { .None } else { .Some(v) }
+}
+
+pub fn Economy.read(mut r: Reader) -> Option<Economy> {
+    if r.u32() != EC_MAGIC || r.u32() != EC_SAVE_VERSION { return .None }
+    let e = Economy.new(0)
+    e.rng = r.u32()
+    if e.rng == 0 { e.rng = 1 }
+    e.tick = r.u64()
+    e.money = r.u64()
+    e.frac = r.u64() % 1000
+    e.unlocks = r.u32()
+    e.charter = r.u32()
+    if e.charter < 1 || e.charter > 9 { return .None }
+    for g in 0..3u64 { e.goal_have[g] = std.num.min(r.u32(), 1_000_000) }
+    for k in 0..KIND_COUNT.to_u64() { e.crates[k] = std.num.min(r.u32(), 1_000_000) }
+    let n = r.count(18)
+    if n > (1u64 << 24) { return .None }
+    for _ in 0..n {
+        let f = r.u8()
+        let o = r.u8()
+        if o > 4 { return .None }
+        e.flags.push(f)
+        e.owner.push(o)
+        e.stock.push(r.u32())
+        e.demand.push(std.num.min(r.u32(), DEMAND_FULL))
+        e.earned.push(r.u64())
+    }
+    for k in 0..256u64 { e.fam[k] = std.num.min(r.u32(), DEMAND_FULL) }
+    let .Some(inv) = ec_read_list(mut r, n, n) else { return .None }
+    e.inventions = inv
+    for _ in 0..e.inventions.len() { e.invented_at.push(std.num.min(r.u64(), e.tick)) }
+    let .Some(own) = ec_read_list(mut r, n, n) else { return .None }
+    e.own = own
+    e.max_tier = r.u32()
+    for k in 0..3u64 {
+        let t = r.u32()
+        if t != NONE && t.to_u64() >= n { return .None }
+        e.rivals[k] = Rival { target: t, progress: std.num.min(r.u32(), 10000), patents: r.u32(), wait: std.num.min(r.u32(), 3600), said: std.num.min(r.u32(), 100) }
+    }
+    for k in 0..CONTRACT_SLOTS {
+        let item = r.u32()
+        if item != NONE && item.to_u64() >= n { return .None }
+        let customer = r.u32()
+        let need = r.u32()
+        let have = r.u32()
+        let unit = r.u64()
+        let accepted = r.u8()
+        let until = r.u64()
+        if customer >= CUSTOMERS || need > 1000 || have > need || accepted > 1 { return .None }
+        e.contracts[k] = Contract { item, customer, need, have, unit: std.num.min(unit, 1u64 << 40), accepted: accepted == 1, until }
+    }
+    let .Some(ex) = ec_read_list(mut r, n, EXHIBIT_SLOTS) else { return .None }
+    e.exhibits = ex
+    let won = r.u8()
+    if won > 1 { return .None }
+    e.won = won == 1
+    e.jury_at = r.u64()
+    e.assets = r.u64()
+    e.grants = r.u64()
+    e.total_earned = r.u64()
+    e.royalties_in = r.u64()
+    e.royalties_out = r.u64()
+    e.delivered = r.u64()
+    for k in 0..60u64 { e.ring_income[k] = r.u64() }
+    for k in 0..60u64 { e.ring_roy[k] = r.u64() }
+    e.minute_income = r.u64()
+    let s = r.count(8)
+    if s > 60 { return .None }
+    for _ in 0..s { e.series.push(r.u64()) }
+    if r.bad { return .None }
+    .Some(e)
+}

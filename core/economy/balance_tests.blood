@@ -1,0 +1,395 @@
+/// A deterministic bot that plays the economy like a reasonable person: no map, production lines as
+/// rates, human effort as time, money as the gate. Prints a timeline and checks the pacing aims.
+namespace pix
+
+@derive(Copy)
+priv struct BotLine {
+    item: u32
+    period: u64
+    next: u64
+}
+
+priv struct Bot {
+    lines: Vec<BotLine>
+    busy: u64
+    /// Build waiting for its effort to finish: item, cost already paid.
+    pending: u32
+    pending_cost: u64
+    /// The pending build is a one-machine trial hooked to existing belts, not a full line.
+    pending_trial: bool
+    trial_machines: u32
+    trials: u32
+    built_value: u64
+    used: u32
+    tried: Set<u64>
+    invented_at: Vec<u64>
+    file_patents: bool
+    /// Ticks the bot wanted to build and could not pay.
+    money_wait: Vec<u64>
+    log: Vec<str>
+    charter_at: Vec<u64>
+    first_patent: u64
+    lost_to_rivals: u32
+    last_expand: u64
+    hall: bool
+}
+
+priv fn bt_new(file: bool) -> Bot {
+    Bot {
+        lines: [], busy: 1800, pending: NONE, pending_cost: 0, pending_trial: false, built_value: 0, used: 0, tried: Set.new()
+        invented_at: [], file_patents: file, money_wait: Vec.filled(10, 0u64), log: [], charter_at: Vec.filled(10, 0u64)
+        first_patent: 0, lost_to_rivals: 0, last_expand: 0, hall: false, trial_machines: 0, trials: 0
+    }
+}
+
+priv fn bt_clock(t: u64) -> str {
+    let s = t / 20
+    let m = s / 60
+    let r = s % 60
+    if r < 10 { "$m:0$r" } else { "$m:$r" }
+}
+
+/// Cost, machines and slowest period of a full supply tree for `item`.
+priv fn bt_tree(c: Catalog, item: u32) -> (u64, u64, u64) {
+    let it = c.item(item)
+    if it.machine == 0 || item < RAW_COUNT { return (Economy.cost(K_EXTRACTOR) + 3 * Economy.cost(K_BELT), 0, 30) }
+    let m = it.machine
+    let a = it.a
+    let b = it.b
+    let (ca, ma, pa) = bt_tree(c, a)
+    let cost = Economy.cost(m) + 4 * Economy.cost(K_BELT) + ca
+    let machines = 1 + ma
+    let period = std.num.max(c.ticks(m, item).to_u64(), pa)
+    if b != NONE {
+        let (cb, mb, pb) = bt_tree(c, b)
+        cost += cb
+        machines += mb
+        period = std.num.max(period, pb)
+    }
+    (cost, machines, period)
+}
+
+priv fn bt_tree_ok(e: Economy, c: Catalog, item: u32) -> bool {
+    let it = c.item(item)
+    if it.machine == 0 || item < RAW_COUNT { return true }
+    if !e.unlocked(it.machine) { return false }
+    if !bt_tree_ok(e, c, it.a) { return false }
+    it.b == NONE || bt_tree_ok(e, c, it.b)
+}
+
+priv fn bt_mark(mut e: Economy, c: Catalog, item: u32) {
+    let it = c.item(item)
+    if it.machine == 0 || item < RAW_COUNT { return }
+    let a = it.a
+    let b = it.b
+    bt_mark(mut e, c, a)
+    if b != NONE { bt_mark(mut e, c, b) }
+    e.produced_at(c, item, 0, 0)
+}
+
+priv fn bt_has_line(b: Bot, item: u32) -> bool {
+    for l in b.lines {
+        if l.item == item { return true }
+    }
+    false
+}
+
+priv fn bt_kind_mask(c: Catalog, item: u32) -> u32 {
+    let it = c.item(item)
+    if it.machine == 0 || item < RAW_COUNT { return 0 }
+    let m = ec_bit(it.machine) | bt_kind_mask(c, it.a)
+    if it.b != NONE { m | bt_kind_mask(c, it.b) } else { m }
+}
+
+/// Seconds of player effort for the machines of a tree: sub-lines the player has built before are
+/// copied quickly; new ones are worked out.
+priv fn bt_effort(b: Bot, c: Catalog, item: u32, top: bool) -> u64 {
+    let it = c.item(item)
+    if it.machine == 0 || item < RAW_COUNT { return 0 }
+    let own: u64 = if !top && bt_has_line(b, item) { 8 } else { 20 }
+    let a = it.a
+    let bb = it.b
+    let sub = bt_effort(b, c, a, false) + (if bb != NONE { bt_effort(b, c, bb, false) } else { 0 })
+    if own == 8 { 8 + sub * 8 / 20 } else { own + sub }
+}
+
+/// Pays for a line and starts the effort of building it. False when money is short.
+priv fn bt_build(mut b: Bot, mut e: Economy, c: Catalog, item: u32) -> bool {
+    let (cost, _, _) = bt_tree(c, item)
+    let total = cost + Economy.cost(K_DEPOT) + 6 * Economy.cost(K_BELT)
+    if !e.spend(total) {
+        let ch = std.num.min(e.charter, 9).to_u64()
+        b.money_wait[ch] += 100
+        return false
+    }
+    let mask = bt_kind_mask(c, item)
+    let fresh = mask & (0xFFFF_FFFF ^ b.used)
+    let learn: u64 = 0
+    for k in 0..32u32 {
+        if (fresh & ec_bit(k)) != 0 { learn += 40 }
+    }
+    b.used = b.used | mask
+    b.pending = item
+    b.pending_cost = total
+    // Building, then 40% more for what a person also does: telegrams, prices, fixing a jammed belt.
+    b.busy = e.tick + (25 + bt_effort(b, c, item, true) + learn) * 20 * 14 / 10
+    b.pending_trial = false
+    b.log.push("${bt_clock(e.tick)}   build ${c.item(item).name} for $total (tier ${c.item(item).tier}, value ${c.item(item).value}), money left ${e.money}")
+    true
+}
+
+/// One trial: feed a machine something new from belts already running. Most tries give scrap or
+/// something known; a fresh product becomes an invention when the trial is done.
+priv fn bt_trial(mut b: Bot, mut e: Economy, c: Catalog, m: u32, out: u32, fresh: bool) -> bool {
+    let total: u64 = if (b.trial_machines & ec_bit(m)) == 0 { Economy.cost(m) + 6 * Economy.cost(K_BELT) } else { 0 }
+    if !e.spend(total) {
+        b.money_wait[std.num.min(e.charter, 9).to_u64()] += 100
+        return false
+    }
+    b.trial_machines = b.trial_machines | ec_bit(m)
+    b.trials += 1
+    b.busy = e.tick + 60 * 20
+    if !fresh { return true }
+    b.pending = out
+    b.pending_cost = total
+    b.pending_trial = true
+    b.log.push("${bt_clock(e.tick)}   trial ${b.trials} finds ${c.item(out).name} (tier ${c.item(out).tier}, value ${c.item(out).value}), money ${e.money}")
+    true
+}
+
+priv fn bt_finish_build(mut b: Bot, mut e: Economy, c: Catalog) {
+    if b.pending == NONE || e.tick < b.busy { return }
+    let item = b.pending
+    if !b.pending_trial {
+        let (_, _, period) = bt_tree(c, item)
+        b.lines.push(BotLine { item, period, next: e.tick + period })
+    }
+    b.built_value += b.pending_cost
+    e.asset_value(b.built_value)
+    bt_mark(mut e, c, item)
+    b.pending = NONE
+}
+
+/// Tries the next recipe nobody has tried: inputs newest first; at the Exhibition (`high`) the big
+/// two-input machines first. Returns false when nothing is left to try or money is short.
+priv fn bt_experiment(mut b: Bot, mut e: Economy, mut c: Catalog, high: bool) -> bool {
+    let known: Vec<u32> = []
+    let n = e.inventions.len()
+    for k in 0..n { known.push(e.inventions[n - 1 - k]) }
+    for r in 0..RAW_COUNT { known.push(r) }
+    let machines = if high { [K_ASSEMBLER, K_VAT, K_LOOM, K_LATHE, K_PRESS, K_FURNACE] } else { [K_FURNACE, K_PRESS, K_LATHE, K_LOOM, K_ASSEMBLER, K_VAT] }
+    let span = std.num.min(known.len(), 12)
+    for i in 0..span {
+        for m in machines {
+            if !e.unlocked(m) { continue }
+            let two = Catalog.inputs(m) == 2
+            for j in 0..(if two { span } else { 1 }) {
+                let a = known[i]
+                let bb = if two { known[j] } else { NONE }
+                let combo = (m.to_u64() << 48) | (std.num.min(a, bb).to_u64() << 24) | (if two { std.num.max(a, bb).to_u64() } else { 0xFFFFFF })
+                if b.tried.contains(combo) { continue }
+                b.tried.insert(combo)
+                let out = c.craft(m, a, bb)
+                ec_grow(mut e, c.len())
+                let fresh = out != NONE && out < c.len() && !c.item(out).scrap && (ec_flag(e, out) & F_MADE) == 0 && ec_owner(e, out) == 0 && bt_tree_ok(e, c, out)
+                return bt_trial(mut b, mut e, c, m, out, fresh)
+            }
+        }
+    }
+    false
+}
+
+priv fn bt_line_count(b: Bot, item: u32) -> u32 {
+    let n: u32 = 0
+    for l in b.lines {
+        if l.item == item { n += 1 }
+    }
+    n
+}
+
+priv fn bt_goal_missing(b: Bot, e: Economy, c: Catalog) -> u32 {
+    for g in 0..3u32 {
+        let (kind, have, need) = ec_goal_state(e, g)
+        let item = e.goal_item[g.to_u64()]
+        if kind == GOAL_ITEM && have < need && item != NONE && !bt_has_line(b, item) && bt_tree_ok(e, c, item) { return item }
+    }
+    NONE
+}
+
+priv fn bt_patent_goal_open(e: Economy) -> bool {
+    for g in 0..3u32 {
+        let (kind, have, need) = ec_goal_state(e, g)
+        if kind == GOAL_PATENTS && have < need { return true }
+    }
+    false
+}
+
+/// The best item to expand: highest net income rate among items the bot can build, two lines at most.
+priv fn bt_best_money_item(b: Bot, e: Economy, c: Catalog) -> u32 {
+    let best = NONE
+    let best_rate: u64 = 0
+    for i in e.inventions {
+        if !bt_tree_ok(e, c, i) || bt_line_count(b, i) >= 2 { continue }
+        let (cost, _, period) = bt_tree(c, i)
+        let rate = ec_net_milli(e, c, i, false) * 1200 / period
+        if cost > e.money { continue }
+        if best == NONE || rate > best_rate {
+            best = i
+            best_rate = rate
+        }
+    }
+    best
+}
+
+/// Five own patents with the most points.
+priv fn bt_fill_hall(mut e: Economy, c: Catalog) {
+    let chosen: Vec<u32> = []
+    for _ in 0..5 {
+        let best = NONE
+        let pts: u64 = 0
+        for i in e.own {
+            if chosen.contains(i) { continue }
+            let p = ec_exhibit_points(c, i)
+            if best == NONE || p > pts {
+                best = i
+                pts = p
+            }
+        }
+        if best != NONE { chosen.push(best) }
+    }
+    while e.exhibits.len() > 0 { let _ = ec_cmd_withdraw_exhibit(mut e, 0) }
+    for i in chosen { let _ = e.exhibit(c, i) }
+}
+
+priv fn bt_decide(mut b: Bot, mut e: Economy, mut c: Catalog) {
+    // Patents: a reasonable player files within half a minute of the telegram. A careless one files
+    // only when a charter demands it, and only things invented six minutes ago or more.
+    let wait: u64 = if b.file_patents { 600 } else { 20 * 360 }
+    if b.file_patents || bt_patent_goal_open(e) {
+        let short = false
+        for k in 0..e.inventions.len() {
+            let i = e.inventions[k]
+            if !e.patentable(c, i) || e.tick < b.invented_at[k] + wait { continue }
+            if e.money < ec_patent_fee(c, i) {
+                short = true
+                continue
+            }
+            if ec_cmd_patent(mut e, c, i) >= 0 && b.first_patent == 0 {
+                b.first_patent = e.tick
+                b.log.push("${bt_clock(e.tick)} first patent: ${c.item(i).name}")
+            }
+        }
+        if short { b.money_wait[std.num.min(e.charter, 9).to_u64()] += 100 }
+    }
+    for s in 0..3u64 {
+        let it = e.contracts[s].item
+        if it != NONE && !e.contracts[s].accepted && bt_has_line(b, it) { let _ = ec_cmd_accept(mut e, s.to_i32()) }
+    }
+    if e.tick < b.busy || b.pending != NONE { return }
+    if e.charter == 8 {
+        if !b.hall {
+            if e.spend(Economy.cost(K_HALL)) {
+                b.hall = true
+                b.built_value += Economy.cost(K_HALL)
+                e.asset_value(b.built_value)
+                b.busy = e.tick + 60 * 20
+                b.log.push("${bt_clock(e.tick)} exhibition hall built")
+            } else {
+                b.money_wait[8] += 100
+            }
+            return
+        }
+        bt_fill_hall(mut e, c)
+        if e.exhibits.len() == 5 && ec_exhibit_score(e, c) > ec_best_rival_score(e) && ec_jury_ready(e) {
+            let mine = ec_exhibit_score(e, c)
+            let best = ec_best_rival_score(e)
+            if ec_cmd_judge(mut e, c) == 1 { b.log.push("${bt_clock(e.tick)} jury won ($mine vs $best)") }
+            return
+        }
+    }
+    let goal = bt_goal_missing(b, e, c)
+    if goal != NONE {
+        let _ = bt_build(mut b, mut e, c, goal)
+        return
+    }
+    let open_patents = bt_patent_goal_open(e) || e.charter == 8
+    if open_patents && ec_patentable_count(e) == 0 {
+        if bt_experiment(mut b, mut e, mut c, e.charter == 8) { return }
+    }
+    // Grow: whenever idle, another earning line if the purse allows, keeping a little for patents.
+    let best = bt_best_money_item(b, e, c)
+    if best != NONE {
+        let (cost, _, _) = bt_tree(c, best)
+        if e.money >= cost + 150 {
+            let _ = bt_build(mut b, mut e, c, best)
+        } else {
+            b.money_wait[std.num.min(e.charter, 9).to_u64()] += 100
+        }
+    }
+}
+
+priv fn bt_tick(mut b: Bot, mut e: Economy, mut c: Catalog) {
+    e.step(mut c)
+    let t = e.tick
+    bt_finish_build(mut b, mut e, c)
+    for k in 0..b.lines.len() {
+        if t >= b.lines[k].next {
+            b.lines[k].next = t + b.lines[k].period
+            let item = b.lines[k].item
+            e.produced_at(c, item, 0, 0)
+            e.delivered(c, item, false)
+        }
+    }
+    while b.invented_at.len() < e.inventions.len() { b.invented_at.push(t) }
+    if t % 100 == 0 { bt_decide(mut b, mut e, mut c) }
+    // Read what happened.
+    let n = e.events.len() / 6
+    for k in 0..n {
+        let ev = e.events[k * 6]
+        let a = e.events[k * 6 + 1]
+        let bb = e.events[k * 6 + 2]
+        if ev == EV_CHARTER {
+            let ch = a.to_u64()
+            if ch < 10 { b.charter_at[ch] = t }
+            b.log.push("${bt_clock(t)} charter $a done, money ${e.money}, lines ${b.lines.len()}, patents ${e.own.len()}, waited for money ${b.money_wait[ch] / 20}s")
+        } else if ev == EV_RIVAL_PATENT {
+            let item = bb.to_u32()
+            let yours = (ec_flag(e, item) & F_MADE) != 0
+            if yours { b.lost_to_rivals += 1 }
+            b.log.push("${bt_clock(t)} rival ${ec_rival_name((a - 2).to_u32())} patents ${c.item(item).name}${if yours { " (yours!)" } else { "" }}")
+        } else if ev == EC_EV_INVESTOR {
+            b.log.push("${bt_clock(t)} investor grant $a")
+        }
+    }
+    e.events.clear()
+}
+
+priv fn bt_run(file: bool, ticks: u64) -> (Bot, Economy, Catalog) {
+    let c = Catalog.new()
+    let e = Economy.new(7)
+    let b = bt_new(file)
+    for _ in 0..ticks {
+        bt_tick(mut b, mut e, mut c)
+        if e.charter == 9 { break }
+    }
+    (b, e, c)
+}
+
+test "balance: a reasonable player paces through all eight charters" {
+    let (b, e, _) = bt_run(true, 20 * 60 * 110)
+    for line in b.log { let _ = dbg(line.clone()) }
+    let m: fn(u64) -> u64 = { t => t / 1200 }
+    dbg("charter minutes: ${m(b.charter_at[1])} ${m(b.charter_at[2])} ${m(b.charter_at[3])} ${m(b.charter_at[4])} ${m(b.charter_at[5])} ${m(b.charter_at[6])} ${m(b.charter_at[7])} ${m(b.charter_at[8])}")
+    assert b.charter_at[1] >= 3 * 1200 && b.charter_at[1] <= 5 * 1200
+    assert b.first_patent > 0 && b.first_patent < 6 * 1200
+    assert b.charter_at[4] >= 18 * 1200 && b.charter_at[4] <= 27 * 1200
+    assert b.charter_at[8] >= 60 * 1200 && b.charter_at[8] <= 90 * 1200
+    assert e.won
+    assert b.lost_to_rivals == 0
+}
+
+test "balance: a player who neglects patents loses several races" {
+    let (b, _, _) = bt_run(false, 20 * 60 * 45)
+    dbg("careless player lost ${b.lost_to_rivals} of their inventions to rivals in 45 minutes")
+    assert b.lost_to_rivals >= 3
+}

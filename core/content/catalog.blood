@@ -1,0 +1,366 @@
+/// The catalog of one save: raw resources, curated items, then inventions in discovery order.
+namespace pix
+
+/// Index of the one shared Scrap item.
+pub const CT_SCRAP: u32 = 8
+
+/// The catalog never grows past this, so recipe indices pack into 30 bits.
+pub const CT_MAX_ITEMS: u32 = 0x3fff_0000
+
+const CT_SAVE_MAGIC: u32 = 0x5458_4350
+const CT_SAVE_VERSION: u32 = 1
+
+/// One recipe that created an item, kept so a save can replay it.
+@derive(Copy, Eq)
+pub struct CtStep {
+    pub machine: u32
+    pub a: u32
+    pub b: u32
+}
+
+pub struct Catalog {
+    priv items: Vec<Item>
+    priv props: Vec<CtProps>
+    /// Inventions whose name clashed with another item and carry a "No. N" mark.
+    priv marked: Vec<bool>
+    /// Hash that picks the noun and material words; shared along a line of worked variants.
+    priv lin: Vec<u64>
+    /// Curated item whose name is the stem of this one's name, or NONE.
+    priv nsrc: Vec<u32>
+    priv keys: Map<u64, u32>
+    /// Packed (machine, a, b) -> result, for every recipe tried so far.
+    priv cache: Map<u64, u32>
+    /// FNV of the unmarked name -> first item that had it.
+    priv names: Map<u64, u32>
+    /// Recipes that created inventions, in discovery order.
+    priv log: Vec<CtStep>
+    /// Curated item for (material, form) that melting, pressing or turning returns to; NONE if none.
+    priv canon: Vec<u32>
+    priv curated: u32
+    priv charcoal: u32
+    priv coke: u32
+    priv glass: u32
+}
+
+pub fn Catalog.new() -> Catalog {
+    let c = Catalog {
+        items: Vec.with_capacity<Item>(256)
+        props: Vec.with_capacity<CtProps>(256)
+        marked: Vec.with_capacity<bool>(256)
+        lin: Vec.with_capacity<u64>(256)
+        nsrc: Vec.with_capacity<u32>(256)
+        keys: Map.new()
+        cache: Map.new()
+        names: Map.new()
+        log: []
+        canon: Vec.filled<u32>((CT_M_COUNT * CT_F_COUNT).to_u64(), NONE)
+        curated: 0
+        charcoal: NONE
+        coke: NONE
+        glass: NONE
+    }
+    ct_build_curated(mut c)
+    c.curated = c.items.len().to_u32()
+    c.charcoal = c.by_key(ct_fnv("charcoal"))
+    c.coke = c.by_key(ct_fnv("coke"))
+    c.glass = c.by_key(ct_fnv("glass"))
+    c
+}
+
+/// FNV-1a 64 of a raw or curated id such as "iron_ingot": its `Item.key`.
+pub fn Catalog.key_of(id: str) -> u64 { ct_fnv(id) }
+
+/// Raw plus curated items; indices below this are curated, in progression order.
+pub fn Catalog.curated(c: Catalog) -> u32 { c.curated }
+
+pub fn Catalog.scrap() -> u32 { CT_SCRAP }
+
+pub fn Catalog.item(c: Catalog, i: u32) -> view Item { c.items[i] }
+
+pub fn Catalog.len(c: Catalog) -> u32 { c.items.len().to_u32() }
+
+pub fn Catalog.by_key(c: Catalog, key: u64) -> u32 { c.keys.lookup(key) ?? NONE }
+
+pub fn Catalog.inputs(machine: u32) -> u32 {
+    if machine == K_ASSEMBLER || machine == K_VAT { 2 } else { 1 }
+}
+
+pub fn ct_is_machine(machine: u32) -> bool { machine >= K_FURNACE && machine <= K_VAT }
+
+priv fn ct_base_ticks(machine: u32) -> u32 {
+    match machine {
+        7 => 40
+        8 => 30
+        9 => 36
+        10 => 36
+        11 => 54
+        12 => 48
+        _ => 40
+    }
+}
+
+/// Ticks one batch takes: 30 to 54 at tier 1, six more per tier, at most 200.
+pub fn Catalog.ticks(c: Catalog, machine: u32, out: u32) -> u32 {
+    let base = ct_base_ticks(machine)
+    if out.to_u64() >= c.items.len() { return base }
+    let t = c.items[out].tier
+    if t <= 1 { return base }
+    std.num.min(base + 6 * std.num.min(t - 1, 40u32), 200u32)
+}
+
+/// Hidden properties of an item (for tests and tools; the game should not need them).
+pub fn Catalog.props(c: Catalog, i: u32) -> CtProps { c.props[i] }
+
+/// Recipes that created inventions, in discovery order.
+pub fn Catalog.discoveries(c: Catalog) -> u32 { c.log.len().to_u32() }
+
+priv fn ct_pack(machine: u32, a: u32, b: u32) -> u64 {
+    let x = if b == NONE { 0x3fff_ffffu32 } else { b }
+    let lo = std.num.min(a, x).to_u64()
+    let hi = std.num.max(a, x).to_u64()
+    ((machine - K_FURNACE).to_u64() << 61) | (lo << 30) | hi
+}
+
+/// Turns a request into a canonical one, or says it is nonsense (Scrap).
+priv fn ct_norm_b(machine: u32, b: u32) -> u32 { if Catalog.inputs(machine) == 1 { NONE } else { b } }
+
+priv fn ct_request_ok(c: Catalog, machine: u32, a: u32, b: u32) -> bool {
+    let n = c.items.len()
+    if !ct_is_machine(machine) || a.to_u64() >= n || n >= CT_MAX_ITEMS.to_u64() { return false }
+    if Catalog.inputs(machine) == 2 { b.to_u64() < n } else { true }
+}
+
+/// Finds or invents what `machine` makes from `a` and `b` (`b` = NONE for one input). Commutative and
+/// total: anything that makes no sense gives Scrap. A recipe seen before costs one map lookup.
+pub fn Catalog.craft(mut c: Catalog, machine: u32, a: u32, b: u32) -> u32 {
+    let bb = ct_norm_b(machine, b)
+    if !ct_request_ok(c, machine, a, bb) { return CT_SCRAP }
+    let k = ct_pack(machine, a, bb)
+    if c.cache.lookup(k) is .Some(hit) { return hit }
+    let o = ct_outcome(c, machine, a, bb)
+    let out = if o.kind == CT_OUT_NEW { ct_invent(mut c, machine, a, bb, o) } else { o.idx }
+    c.cache.insert(k, out)
+    out
+}
+
+/// What `craft` would return, without creating anything: an item index, or NONE when it would invent.
+pub fn Catalog.known(c: Catalog, machine: u32, a: u32, b: u32) -> u32 {
+    let bb = ct_norm_b(machine, b)
+    if !ct_request_ok(c, machine, a, bb) { return CT_SCRAP }
+    if c.cache.lookup(ct_pack(machine, a, bb)) is .Some(hit) { return hit }
+    let o = ct_outcome(c, machine, a, bb)
+    if o.kind == CT_OUT_NEW { c.by_key(o.key) } else { o.idx }
+}
+
+/// True when the result is already in this catalog (crafting it would not be an invention).
+pub fn Catalog.hint(c: Catalog, machine: u32, a: u32, b: u32) -> bool { c.known(machine, a, b) != NONE }
+
+priv fn ct_invent(mut c: Catalog, machine: u32, a: u32, b: u32, o: CtOut) -> u32 {
+    if c.keys.lookup(o.key) is .Some(_) { return CT_SCRAP }
+    let ia = c.items[a].tier
+    let va = c.items[a].value
+    let tier = ia + 1
+    let sum = va
+    if b != NONE {
+        tier = std.num.max(ia, c.items[b].tier) + 1
+        sum = ct_sat_add(va, c.items[b].value)
+    }
+    let idx = c.items.len().to_u32()
+    let p = o.p
+    let cols = ct_colours(c, o)
+    c.items.push(Item {
+        key: o.key
+        name: ""
+        shape: p.form
+        c0: cols.0
+        c1: cols.1
+        c2: cols.2
+        tier
+        value: ct_value(sum, tier)
+        family: p.form * 16 + p.mat
+        scrap: false
+        machine
+        a
+        b
+    })
+    c.props.push(p)
+    c.marked.push(false)
+    // Something worked or fitted keeps the name stem of what it came from.
+    let bp = c.props[o.base]
+    if p.form == bp.form && p.mat == bp.mat {
+        c.lin.push(c.lin[o.base])
+        c.nsrc.push(c.nsrc[o.base])
+    } else {
+        c.lin.push(o.key)
+        c.nsrc.push(NONE)
+    }
+    c.keys.insert(o.key, idx)
+    c.log.push(CtStep { machine, a, b })
+    ct_assign_name(mut c, idx)
+    idx
+}
+
+/// Name of item `idx` in at most `max` characters, before any clash mark.
+priv fn ct_item_name(c: Catalog, idx: u32, max: u64) -> str {
+    let src = c.nsrc[idx]
+    let stem: str = if src == NONE { "" } else { c.items[src].name.clone() }
+    let absorbs = if src == NONE { 0u32 } else { c.props[src].traits }
+    ct_name(c.props[idx], c.items[idx].key, c.lin[idx], stem, absorbs, c.items[idx].tier, max)
+}
+
+/// Name of a new invention. A clash with another item is resolved by a mark taken from the key, put
+/// on every invention that shares the name, so the result never depends on discovery order.
+priv fn ct_assign_name(mut c: Catalog, idx: u32) {
+    let base = ct_item_name(c, idx, 28)
+    let h = ct_fnv(base)
+    if c.names.lookup(h) is .Some(holder) {
+        c.items[idx].name = ct_marked_name(c, idx)
+        c.marked[idx] = true
+        if holder >= c.curated && !c.marked[holder] {
+            c.items[holder].name = ct_marked_name(c, holder)
+            c.marked[holder] = true
+        }
+    } else {
+        c.names.insert(h, idx)
+        c.items[idx].name = base
+    }
+}
+
+priv fn ct_marked_name(c: Catalog, idx: u32) -> str {
+    let n = 2 + ct_pick(ct_mix(c.items[idx].key), 91, 98)
+    let mark: str = " No. "
+    mark.push_u64(n)
+    let s = ct_item_name(c, idx, 28 - mark.len())
+    s.push(mark)
+    s
+}
+
+/// How many inventions carry a clash mark.
+pub fn Catalog.marked_count(c: Catalog) -> u32 {
+    let n: u32 = 0
+    for m in c.marked { if m { n += 1 } }
+    n
+}
+
+/// Registers a raw or curated item. Inputs are ids of earlier entries ("" for none).
+pub fn ct_add(mut c: Catalog, id: str, name: str, shape: u32, c0: u32, c1: u32, c2: u32, p: CtProps, machine: u32, a: str, b: str) {
+    let key = ct_fnv(id)
+    assert c.keys.lookup(key).is_none()
+    let ia = if a.is_empty() { NONE } else { c.by_key(ct_fnv(a)) }
+    let ib = if b.is_empty() { NONE } else { c.by_key(ct_fnv(b)) }
+    let tier: u32 = 0
+    let value: u64 = 2
+    if ia != NONE {
+        tier = c.items[ia].tier + 1
+        let sum = c.items[ia].value
+        if ib != NONE {
+            tier = std.num.max(c.items[ia].tier, c.items[ib].tier) + 1
+            sum = ct_sat_add(sum, c.items[ib].value)
+        }
+        value = ct_value(sum, tier)
+    }
+    let idx = c.items.len().to_u32()
+    let mats = p.mats | (1u32 << p.mat)
+    if ia != NONE { mats = mats | c.props[ia].mats }
+    if ib != NONE { mats = mats | c.props[ib].mats }
+    let q = CtProps { traits: p.traits | ct_form_traits(shape), form: shape, mats, ..p }
+    c.items.push(Item {
+        key
+        name: name.clone()
+        shape
+        c0
+        c1
+        c2
+        tier
+        value
+        family: shape * 16 + p.mat
+        scrap: false
+        machine
+        a: ia
+        b: ib
+    })
+    c.props.push(q)
+    c.marked.push(false)
+    c.lin.push(key)
+    c.nsrc.push(idx)
+    c.keys.insert(key, idx)
+    c.names.insert(ct_fnv(name), idx)
+    if ia != NONE { ct_alt(mut c, machine, a, b, id) }
+}
+
+/// Another curated recipe for an existing item.
+pub fn ct_alt(mut c: Catalog, machine: u32, a: str, b: str, out: str) {
+    let ia = c.by_key(ct_fnv(a))
+    let ib = if b.is_empty() { NONE } else { c.by_key(ct_fnv(b)) }
+    let o = c.by_key(ct_fnv(out))
+    assert ia != NONE && o != NONE && (b.is_empty() || ib != NONE)
+    assert (Catalog.inputs(machine) == 2) == (ib != NONE)
+    let k = ct_pack(machine, ia, ib)
+    assert c.cache.lookup(k).is_none()
+    c.cache.insert(k, o)
+}
+
+/// Marks the last added item as where its (material, form) goes back to.
+pub fn ct_canon(mut c: Catalog) {
+    let i = c.items.len().to_u32() - 1
+    let p = c.props[i]
+    c.canon[p.mat * CT_F_COUNT + p.form] = i
+}
+
+pub fn ct_canon_of(c: Catalog, mat: u32, form: u32) -> u32 {
+    if mat >= CT_M_COUNT || form >= CT_F_COUNT { return NONE }
+    c.canon[mat * CT_F_COUNT + form]
+}
+
+/// Sets the dye hue of the last added item.
+pub fn ct_set_hue(mut c: Catalog, hue: u32) {
+    let i = c.items.len() - 1
+    c.props[i].hue = hue
+    c.props[i].traits = c.props[i].traits | CT_T_COLOURED
+}
+
+/// Marks the last added item as treated in the vat with `mat`.
+pub fn ct_set_treat(mut c: Catalog, mat: u32) {
+    let i = c.items.len() - 1
+    c.props[i].work = c.props[i].work | CT_W_VAT
+    c.props[i].treat = mat
+}
+
+/// Saves the inventions as the recipes that made them; `read` rebuilds the items by crafting again.
+pub fn Catalog.write(c: Catalog, mut out: std.bytes.Bytes) {
+    out.push_u32_le(CT_SAVE_MAGIC)
+    out.push_u32_le(CT_SAVE_VERSION)
+    out.push_u32_le(c.log.len().to_u32())
+    let h = CT_FNV_SEED
+    for s in c.log {
+        out.push_byte((s.machine & 255).to_u8())
+        out.push_u32_le(s.a)
+        out.push_u32_le(s.b)
+        h = ct_step_hash(h, s)
+    }
+    out.push_u32_le((h & 0xffff_ffff).to_u32())
+}
+
+priv fn ct_step_hash(h: u64, s: CtStep) -> u64 {
+    ct_fnv_u64(ct_fnv_step(h, s.machine.to_u64()), (s.a.to_u64() << 32) | s.b.to_u64())
+}
+
+/// A catalog from `write`, or None when the data is damaged or names an item crafting cannot make.
+pub fn Catalog.read(mut r: Reader) -> Option<Catalog> {
+    if r.u32() != CT_SAVE_MAGIC || r.u32() != CT_SAVE_VERSION { return .None }
+    let n = r.count(9)
+    if r.bad { return .None }
+    let c = Catalog.new()
+    let h = CT_FNV_SEED
+    for _ in 0..n {
+        let s = CtStep { machine: r.u8().to_u32(), a: r.u32(), b: r.u32() }
+        if r.bad { return .None }
+        h = ct_step_hash(h, s)
+        let before = c.len()
+        if !ct_request_ok(c, s.machine, s.a, s.b) || s.b != ct_norm_b(s.machine, s.b) { return .None }
+        if c.craft(s.machine, s.a, s.b) != before { return .None }
+    }
+    let sum = r.u32()
+    if r.bad || sum != (h & 0xffff_ffff).to_u32() { return .None }
+    .Some(c)
+}

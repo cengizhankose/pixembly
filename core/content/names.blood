@@ -1,0 +1,523 @@
+/// Names for inventions: a pure function of the hidden properties, the tier and the key.
+/// Shape: [inventor or prefix] [up to two qualities] [colour] [material] [adjunct] noun, at most `max`
+/// characters, no word twice, no word that is the start of another ("Steam Steamboat").
+namespace pix
+
+/// What a thing is called and which of its traits that word already says.
+pub struct CtNoun {
+    pub word: str
+    pub absorbs: u32
+    /// Whether a material word in front reads well.
+    pub mat: bool
+}
+
+priv fn ct_one(list: [str], h: u64, salt: u64) -> str { list[ct_pick(h, salt, list.len())].clone() }
+
+priv fn ct_nn(list: [str], h: u64, absorbs: u32) -> CtNoun { CtNoun { word: ct_one(list, h, 1), absorbs, mat: true } }
+
+const CT_SURNAMES: [str; 40] = [
+    "Harrow", "Whitcombe", "Ashby", "Penrose", "Thorne", "Blackwood", "Hargreave", "Pemberton",
+    "Mallory", "Crowther", "Ainsworth", "Bramwell", "Calloway", "Dunmore", "Ellery", "Fenwick",
+    "Galloway", "Hollis", "Ingram", "Jessop", "Kendrick", "Lister", "Merriman", "Norbury",
+    "Oakley", "Pryce", "Radcliffe", "Sowerby", "Tunstall", "Underhill", "Vance", "Wexley",
+    "Yardley", "Cobbold", "Davenport", "Fairley", "Gresham", "Holroyd", "Kettering", "Lambert",
+]
+
+const CT_PREFIXES: [str; 7] = ["Improved", "Patent", "Royal", "Imperial", "Universal", "Grand", "Excelsior"]
+
+const CT_STEAM_PREFIXES: [str; 3] = ["Double-Acting", "High-Pressure", "Compound"]
+
+pub fn ct_noun(p: CtProps, h: u64) -> CtNoun {
+    let t = p.traits
+    let m = p.mat
+    let metal = ct_is_metal(m)
+    match p.form {
+        0 => ct_nn(["Ore"], h, 0)
+        1 => ct_nn(["Lump", "Nugget"], h, 0)
+        2 => ct_nn(["Log"], h, 0)
+        3 => ct_nn(["Fibre", "Wadding", "Floss"], h, 0)
+        4 => ct_nn(["Ingot", "Billet", "Bar"], h, 0)
+        5 => {
+            if ct_all(t, CT_T_WRITTEN) && m == CT_M_PAPER { return ct_nn(["Pamphlet", "Broadsheet", "Gazette", "Chart"], h, CT_T_WRITTEN) }
+            if ct_all(t, CT_T_WRITTEN) { return ct_nn(["Engraving", "Print", "Plaque"], h, CT_T_WRITTEN) }
+            if metal { return ct_nn(["Plate", "Sheet"], h, 0) }
+            if m == CT_M_WOOD { return ct_nn(["Veneer", "Board", "Panel"], h, 0) }
+            if m == CT_M_CLAY || m == CT_M_CERAMIC { return ct_nn(["Tile"], h, 0) }
+            if m == CT_M_PAPER { return ct_nn(["Sheet", "Card", "Folio"], h, 0) }
+            if m == CT_M_STONE { return ct_nn(["Slab", "Flagstone"], h, 0) }
+            ct_nn(["Sheet", "Plate"], h, 0)
+        }
+        6 => {
+            if ct_all(t, CT_T_SHARP) { return ct_nn(["Blade", "Spike", "Chisel"], h, CT_T_SHARP) }
+            if metal { return ct_nn(["Rod", "Bar", "Shaft", "Axle"], h, 0) }
+            if m == CT_M_WOOD { return ct_nn(["Dowel", "Staff", "Pole"], h, 0) }
+            if m == CT_M_STONE { return ct_nn(["Column", "Pillar"], h, 0) }
+            if m == CT_M_COAL { return ct_nn(["Stick"], h, 0) }
+            if m == CT_M_GLASS { return ct_nn(["Rod", "Cane"], h, 0) }
+            ct_nn(["Rod"], h, 0)
+        }
+        7 => {
+            if ct_all(t, CT_T_EXPLOSIVE) { return ct_nn(["Rocket", "Cannon"], h, CT_T_EXPLOSIVE | CT_T_HOLLOW) }
+            if (p.work & CT_W_LATHE) != 0 { return ct_nn(["Barrel"], h, CT_T_HOLLOW) }
+            ct_nn(["Pipe", "Tube", "Conduit"], h, CT_T_HOLLOW)
+        }
+        8 => ct_nn(["Screw", "Bolt", "Rivet"], h, 0)
+        9 => {
+            if ct_all(t, CT_T_ELECTRIC) { return ct_nn(["Solenoid", "Induction Coil"], h, CT_T_ELECTRIC | CT_T_WOUND) }
+            if metal { return ct_nn(["Spring", "Coil", "Wire"], h, CT_T_WOUND) }
+            if m == CT_M_COTTON { return ct_nn(["Thread", "Twine", "Yarn"], h, CT_T_WOUND) }
+            if m == CT_M_PAPER { return ct_nn(["Roll", "Scroll"], h, CT_T_WOUND) }
+            ct_nn(["Coil", "Skein"], h, CT_T_WOUND)
+        }
+        10 => ct_nn(["Gear", "Cog", "Sprocket", "Pinion"], h, CT_T_GEARED)
+        11 => ct_nn(["Brick", "Tile", "Sett"], h, 0)
+        12 => ct_nn(["Wall", "Arch", "Chimney", "Buttress", "Parapet"], h, 0)
+        13 => ct_nn(["Plank", "Beam", "Board"], h, 0)
+        14 => {
+            if metal { return ct_nn(["Mesh", "Gauze"], h, CT_T_WOVEN) }
+            if m == CT_M_COTTON { return ct_nn(["Cloth", "Calico", "Muslin", "Canvas", "Gingham"], h, CT_T_WOVEN) }
+            ct_nn(["Fabric", "Weave"], h, CT_T_WOVEN)
+        }
+        15 => ct_device_noun(p, h)
+        16 => {
+            if ct_all(t, CT_T_HOT) { return ct_nn(["Boiler", "Still", "Retort", "Kettle"], h, CT_T_HOT | CT_T_HOLLOW) }
+            ct_nn(["Tank", "Cistern", "Vat", "Reservoir"], h, CT_T_HOLLOW)
+        }
+        17 => {
+            if ct_all(t, CT_T_EXPLOSIVE) { return ct_nn(["Powder Keg", "Charge"], h, CT_T_EXPLOSIVE) }
+            if metal { return ct_nn(["Strongbox", "Safe", "Coffer", "Casket"], h, 0) }
+            if m == CT_M_PAPER { return ct_nn(["Carton", "Hatbox"], h, 0) }
+            if m == CT_M_WOOD { return ct_nn(["Crate", "Chest", "Cabinet", "Trunk"], h, 0) }
+            ct_nn(["Box", "Case"], h, 0)
+        }
+        18 => {
+            if ct_all(t, CT_T_EXPLOSIVE) { return ct_nn(["Blasting Powder", "Powder"], h, CT_T_EXPLOSIVE) }
+            if m == CT_M_CHEMICAL && p.hue != CT_H_NONE { return ct_nn(["Pigment", "Dye"], h, 0) }
+            if m == CT_M_CHEMICAL { return ct_nn(["Powder", "Salts", "Compound", "Mixture"], h, 0) }
+            if metal { return ct_nn(["Filings", "Dust", "Powder"], h, 0) }
+            if m == CT_M_STONE { return ct_nn(["Grit", "Gravel", "Rubble"], h, 0) }
+            if m == CT_M_COAL { return ct_nn(["Dust", "Slack"], h, 0) }
+            if m == CT_M_CLAY || m == CT_M_CERAMIC { return ct_nn(["Grog", "Dust"], h, 0) }
+            if m == CT_M_PAPER { return ct_nn(["Pulp"], h, 0) }
+            if m == CT_M_WOOD { return CtNoun { word: "Sawdust", absorbs: 0, mat: false } }
+            ct_nn(["Powder"], h, 0)
+        }
+        19 => {
+            if ct_all(t, CT_T_OPTICAL) { return ct_nn(["Lens", "Prism", "Eyeglass"], h, CT_T_OPTICAL) }
+            ct_nn(["Pane", "Window", "Mirror"], h, 0)
+        }
+        20 => {
+            if m == CT_M_CHEMICAL {
+                if ct_all(t, CT_T_EXPLOSIVE) { return ct_nn(["Blasting Oil"], h, CT_T_EXPLOSIVE | CT_T_HOLLOW) }
+                if ct_all(t, CT_T_WRITTEN) { return ct_nn(["Ink"], h, CT_T_WRITTEN | CT_T_HOLLOW) }
+                return ct_nn(["Tincture", "Solution", "Spirit", "Essence", "Lotion"], h, CT_T_HOLLOW)
+            }
+            if m == CT_M_GLASS { return ct_nn(["Bottle", "Flask", "Decanter", "Jar", "Phial"], h, CT_T_HOLLOW) }
+            if m == CT_M_CERAMIC || m == CT_M_CLAY { return ct_nn(["Jug", "Vase", "Urn", "Pitcher", "Crock"], h, CT_T_HOLLOW) }
+            if metal { return ct_nn(["Flask", "Canister", "Kettle", "Urn"], h, CT_T_HOLLOW) }
+            if m == CT_M_WOOD { return ct_nn(["Cask", "Barrel", "Bucket"], h, CT_T_HOLLOW) }
+            ct_nn(["Vessel"], h, CT_T_HOLLOW)
+        }
+        21 => {
+            if ct_all(t, CT_T_WRITTEN) { return ct_nn(["Book", "Almanac", "Atlas", "Gazetteer"], h, CT_T_WRITTEN) }
+            if m == CT_M_PAPER { return ct_nn(["Ledger", "Ream", "Notebook"], h, 0) }
+            if m == CT_M_STONE { return ct_nn(["Block", "Ashlar", "Slab"], h, 0) }
+            if m == CT_M_COAL { return CtNoun { word: "Briquette", absorbs: 0, mat: false } }
+            if m == CT_M_CHEMICAL { return ct_nn(["Cake", "Tablet", "Bar"], h, 0) }
+            if metal { return ct_nn(["Block", "Anvil", "Weight"], h, 0) }
+            ct_nn(["Block"], h, 0)
+        }
+        22 => {
+            if ct_all(t, CT_T_ELECTRIC) { return ct_nn(["Dynamo", "Magneto"], h, CT_T_ELECTRIC | CT_T_POWERED | CT_T_HOT) }
+            ct_nn(["Engine", "Steam Engine", "Beam Engine", "Pumping Engine", "Motor"], h, CT_T_POWERED | CT_T_HOT)
+        }
+        23 => {
+            if ct_all(t, CT_T_POWERED) {
+                return ct_nn(["Locomotive", "Steam Carriage", "Traction Engine", "Steam Wagon", "Road Engine"], h, CT_T_POWERED | CT_T_HOT | CT_T_WHEELED)
+            }
+            if ct_all(t, CT_T_GEARED) { return ct_nn(["Velocipede", "Bicycle", "Tricycle"], h, CT_T_GEARED | CT_T_WHEELED) }
+            ct_nn(["Cart", "Wagon", "Barrow", "Carriage", "Trolley", "Dray"], h, CT_T_WHEELED)
+        }
+        24 => {
+            if ct_all(t, CT_T_WOVEN) { return ct_nn(["Umbrella", "Parasol", "Tent", "Awning"], h, CT_T_WOVEN) }
+            ct_nn(["Frame", "Truss", "Trestle", "Gantry", "Scaffold", "Girder"], h, 0)
+        }
+        25 => ct_instrument_noun(p, h)
+        26 => {
+            if metal { return ct_nn(["Gauntlet", "Helmet", "Breastplate"], h, CT_T_WOVEN) }
+            ct_nn(["Coat", "Waistcoat", "Bonnet", "Shawl", "Cloak", "Jacket", "Topcoat"], h, CT_T_WOVEN)
+        }
+        27 => {
+            if ct_all(t, CT_T_GEARED) { return ct_nn(["Cogwheel", "Ratchet"], h, CT_T_GEARED | CT_T_WHEELED) }
+            ct_nn(["Wheel", "Pulley", "Flywheel", "Roller"], h, CT_T_WHEELED)
+        }
+        28 => {
+            if ct_all(t, CT_T_ELECTRIC) { return ct_nn(["Arc Lamp"], h, CT_T_ELECTRIC | CT_T_BRIGHT) }
+            if ct_all(t, CT_T_OPTICAL) { return ct_nn(["Magic Lantern", "Signal Lamp"], h, CT_T_OPTICAL | CT_T_BRIGHT) }
+            ct_nn(["Lamp", "Lantern", "Beacon", "Sconce", "Chandelier"], h, CT_T_BRIGHT)
+        }
+        29 => {
+            if (p.work & CT_W_PRESS) != 0 { return ct_nn(["Watch"], h, CT_T_GEARED | CT_T_WOUND) }
+            if ct_all(t, CT_T_FLOATING) { return ct_nn(["Chronometer"], h, CT_T_GEARED | CT_T_WOUND | CT_T_FLOATING) }
+            if ct_all(t, CT_T_MUSICAL) { return ct_nn(["Carillon", "Cuckoo Clock"], h, CT_T_GEARED | CT_T_WOUND | CT_T_MUSICAL) }
+            ct_nn(["Clock", "Timepiece", "Regulator"], h, CT_T_GEARED | CT_T_WOUND)
+        }
+        30 => CtNoun { word: "Scrap", absorbs: 0, mat: false }
+        _ => {
+            if ct_all(t, CT_T_POWERED) { return ct_nn(["Steamboat", "Steamer", "Paddle Steamer", "Tug"], h, CT_T_POWERED | CT_T_HOT | CT_T_FLOATING) }
+            if ct_all(t, CT_T_WOVEN) { return ct_nn(["Sloop", "Schooner", "Clipper", "Ketch", "Brig"], h, CT_T_WOVEN | CT_T_FLOATING) }
+            if ct_all(t, CT_T_BRIGHT) { return ct_nn(["Lightship"], h, CT_T_BRIGHT | CT_T_FLOATING) }
+            ct_nn(["Boat", "Barge", "Punt", "Skiff", "Raft"], h, CT_T_FLOATING)
+        }
+    }
+}
+
+priv fn ct_device_noun(p: CtProps, h: u64) -> CtNoun {
+    let t = p.traits
+    if ct_all(t, CT_T_POWERED | CT_T_WOVEN) { return ct_nn(["Loom", "Mill", "Spinning Frame"], h, CT_T_WOVEN) }
+    if ct_all(t, CT_T_ELECTRIC | CT_T_WRITTEN) { return ct_nn(["Telegraph"], h, CT_T_ELECTRIC | CT_T_WRITTEN) }
+    if ct_all(t, CT_T_ELECTRIC) { return ct_nn(["Dynamo", "Galvanometer", "Magneto", "Battery"], h, CT_T_ELECTRIC) }
+    if ct_all(t, CT_T_EXPLOSIVE | CT_T_HOLLOW) { return ct_nn(["Cannon", "Mortar", "Carronade"], h, CT_T_EXPLOSIVE | CT_T_HOLLOW) }
+    if ct_all(t, CT_T_EXPLOSIVE) { return ct_nn(["Rocket", "Mine", "Bombard"], h, CT_T_EXPLOSIVE) }
+    if ct_all(t, CT_T_WRITTEN) { return ct_nn(["Press", "Printing Press", "Copying Press"], h, CT_T_WRITTEN) }
+    if ct_all(t, CT_T_OPTICAL) { return ct_nn(["Camera", "Stereoscope", "Viewer"], h, CT_T_OPTICAL) }
+    if ct_all(t, CT_T_POWERED | CT_T_GEARED) { return ct_nn(["Winch", "Crane", "Hoist", "Drill"], h, CT_T_GEARED) }
+    if ct_all(t, CT_T_POWERED | CT_T_SHARP) { return ct_nn(["Saw", "Cutter", "Planer"], h, CT_T_SHARP) }
+    if ct_all(t, CT_T_POWERED) { return ct_nn(["Pump", "Hammer", "Bellows"], h, 0) }
+    if ct_all(t, CT_T_FLOATING) { return ct_nn(["Balloon", "Diving Bell", "Buoy"], h, CT_T_FLOATING) }
+    if ct_all(t, CT_T_WOVEN | CT_T_GEARED) { return ct_nn(["Spinning Wheel", "Winder", "Reel"], h, CT_T_WOVEN | CT_T_GEARED) }
+    if ct_all(t, CT_T_WOVEN) { return ct_nn(["Loom", "Frame"], h, CT_T_WOVEN) }
+    if ct_all(t, CT_T_SHARP | CT_T_GEARED) { return ct_nn(["Mangle", "Grinder", "Mincer"], h, CT_T_SHARP | CT_T_GEARED) }
+    if ct_all(t, CT_T_SHARP) { return ct_nn(["Cutter", "Shears", "Plough"], h, CT_T_SHARP) }
+    if ct_all(t, CT_T_HOT) { return ct_nn(["Stove", "Kiln", "Range", "Oven"], h, CT_T_HOT) }
+    if ct_all(t, CT_T_GEARED | CT_T_WOUND) { return ct_nn(["Automaton", "Movement"], h, CT_T_GEARED | CT_T_WOUND) }
+    if ct_all(t, CT_T_GEARED) { return ct_nn(["Mechanism", "Windlass", "Capstan", "Jack"], h, CT_T_GEARED) }
+    if ct_all(t, CT_T_WOUND) { return ct_nn(["Automaton", "Toy"], h, CT_T_WOUND) }
+    if ct_all(t, CT_T_HOLLOW) { return ct_nn(["Pump", "Siphon", "Bellows"], h, CT_T_HOLLOW) }
+    ct_nn(["Apparatus", "Contraption", "Machine", "Device"], h, 0)
+}
+
+priv fn ct_instrument_noun(p: CtProps, h: u64) -> CtNoun {
+    let t = p.traits
+    if ct_all(t, CT_T_OPTICAL | CT_T_GEARED) { return ct_nn(["Theodolite", "Sextant", "Transit"], h, CT_T_OPTICAL | CT_T_GEARED) }
+    if ct_all(t, CT_T_OPTICAL | CT_T_HOLLOW) { return ct_nn(["Telescope", "Spyglass", "Microscope"], h, CT_T_OPTICAL | CT_T_HOLLOW) }
+    if ct_all(t, CT_T_OPTICAL) { return ct_nn(["Spectacles", "Monocle", "Magnifier"], h, CT_T_OPTICAL) }
+    if ct_all(t, CT_T_MUSICAL | CT_T_POWERED) { return ct_nn(["Calliope", "Steam Organ"], h, CT_T_MUSICAL | CT_T_POWERED) }
+    if ct_all(t, CT_T_MUSICAL | CT_T_WOUND) { return ct_nn(["Music Box", "Orchestrion"], h, CT_T_MUSICAL | CT_T_WOUND) }
+    if ct_all(t, CT_T_MUSICAL) { return ct_nn(["Harmonium", "Barrel Organ", "Concertina", "Bell", "Harp"], h, CT_T_MUSICAL) }
+    if ct_all(t, CT_T_ELECTRIC) { return ct_nn(["Galvanometer", "Electroscope"], h, CT_T_ELECTRIC) }
+    if ct_all(t, CT_T_GEARED) { return ct_nn(["Orrery", "Odometer", "Planetarium"], h, CT_T_GEARED) }
+    if ct_all(t, CT_T_HOLLOW) { return ct_nn(["Barometer", "Manometer"], h, CT_T_HOLLOW) }
+    ct_nn(["Gauge", "Meter", "Compass", "Indicator"], h, 0)
+}
+
+/// A candidate word and where it stands: 0 prefix, 1 quality, 2 colour, 3 material, 4 adjunct, 5 noun.
+pub struct CtWord {
+    pub text: str
+    pub slot: u32
+}
+
+priv fn ct_mat_word(m: u32, h: u64) -> str {
+    match m {
+        1 => ct_one(["Iron", "Iron", "Cast-Iron", "Wrought-Iron"], h, 2)
+        2 => "Steel"
+        3 => "Copper"
+        4 => "Brass"
+        5 => ct_one(["Oak", "Walnut", "Mahogany", "Ash", "Wooden", "Teak", "Elm"], h, 2)
+        6 => ct_one(["Stone", "Granite", "Marble", "Slate"], h, 2)
+        7 => "Clay"
+        8 => ct_one(["Earthenware", "Stoneware", "Porcelain", "Terracotta", "China"], h, 2)
+        9 => ct_one(["Glass", "Glass", "Crystal"], h, 2)
+        10 => "Sand"
+        11 => ct_one(["Cotton", "Calico"], h, 2)
+        12 => "Coal"
+        13 => ct_one(["Paper", "Pasteboard"], h, 2)
+        _ => ""
+    }
+}
+
+priv fn ct_hue_word(hue: u32) -> str {
+    match hue {
+        1 => "Crimson"
+        2 => "Blue"
+        3 => "Yellow"
+        4 => "Green"
+        5 => "Violet"
+        6 => "Orange"
+        7 => "Black"
+        8 => "White"
+        9 => "Brown"
+        _ => ""
+    }
+}
+
+priv fn ct_word(move text: str, slot: u32) -> CtWord { CtWord { text, slot } }
+
+/// Adjective for one trait.
+priv fn ct_trait_word(t: u32, h: u64) -> CtWord {
+    let s = ct_pick(h, 20 + t.to_u64(), 1000)
+    match t {
+        2 => ct_word(ct_one(["Bladed", "Edged"], h, 21), 1)
+        8 => if s < 400 { ct_word("Clockwork", 4) } else if s < 750 { ct_word("Self-Acting", 1) } else { ct_word("Spring-Loaded", 1) }
+        32 => ct_word("Geared", 1)
+        64 => if s < 700 { ct_word("Steam", 4) } else { ct_word("Steam-Driven", 1) }
+        128 => ct_word(ct_one(["Optical", "Sighted"], h, 22), 1)
+        256 => ct_word(ct_one(["Musical", "Chiming"], h, 23), 1)
+        512 => ct_word(ct_one(["Explosive", "Blasting"], h, 24), 1)
+        2048 => ct_word(ct_one(["Printed", "Engraved", "Illustrated"], h, 25), 1)
+        4096 => ct_word(ct_one(["Portable", "Wheeled"], h, 26), 1)
+        8192 => ct_word(ct_one(["Floating", "Marine"], h, 27), 1)
+        16384 => ct_word(ct_one(["Electric", "Galvanic", "Magnetic"], h, 28), 1)
+        32768 => ct_word(ct_one(["Illuminated", "Lighted"], h, 29), 1)
+        65536 => ct_word(ct_one(["Fine", "Superior"], h, 30), 1)
+        131072 => ct_word(ct_one(["Twin", "Double"], h, 31), 1)
+        _ => ct_word("", 1)
+    }
+}
+
+/// Adjective for one piece of single-machine work.
+priv fn ct_work_word(bit: u32, p: CtProps, h: u64) -> str {
+    let m = p.mat
+    let f = p.form
+    let metal = ct_is_metal(m)
+    if bit == CT_W_FURNACE {
+        if m == CT_M_STEEL { return ct_one(["Tempered", "Blued"], h, 40) }
+        if m == CT_M_IRON { return ct_one(["Enamelled", "Blackened"], h, 40) }
+        if metal { return ct_one(["Annealed", "Gilded"], h, 40) }
+        if m == CT_M_CERAMIC { return "Glazed" }
+        if m == CT_M_GLASS { return "Annealed" }
+        if m == CT_M_CHEMICAL { return ct_one(["Calcined", "Roasted"], h, 40) }
+        return "Fired"
+    }
+    if bit == CT_W_PRESS {
+        if f == CT_F_INSTRUMENT || f == CT_F_CLOCK || f == CT_F_LAMP { return "Pocket" }
+        if f == CT_F_FRAME || f == CT_F_CRATE || f == CT_F_BOAT || f == CT_F_WALL || f == CT_F_GARMENT { return "Folding" }
+        if f == CT_F_PLATE { return ct_one(["Embossed", "Stamped"], h, 41) }
+        if f == CT_F_CLOTH { return "Starched" }
+        if f == CT_F_BLOCK || f == CT_F_PANE { return "Pressed" }
+        return "Compact"
+    }
+    if bit == CT_W_LATHE {
+        if f == CT_F_PIPE { return "Rifled" }
+        if m == CT_M_WOOD { return "Turned" }
+        if m == CT_M_STONE || m == CT_M_CERAMIC || m == CT_M_CLAY { return "Fluted" }
+        if m == CT_M_GLASS { return "Cut" }
+        return ct_one(["Precision", "Machined"], h, 42)
+    }
+    if bit == CT_W_LOOM {
+        if f == CT_F_VEHICLE { return "Covered" }
+        if f == CT_F_BOAT { return "Rigged" }
+        if f == CT_F_LAMP { return "Shaded" }
+        if f == CT_F_TANK || f == CT_F_PIPE { return "Lagged" }
+        if f == CT_F_BOTTLE { return "Wicker" }
+        if f == CT_F_CLOTH { return "Quilted" }
+        if f == CT_F_GARMENT { return "Embroidered" }
+        return ct_one(["Padded", "Upholstered"], h, 43)
+    }
+    match p.treat {
+        12 => "Tarred"
+        5 => "Varnished"
+        3 => "Coppered"
+        1 => "Japanned"
+        6 => "Whitewashed"
+        7 => "Slip-Glazed"
+        8 => "Slip-Glazed"
+        10 => "Sanded"
+        11 => "Oiled"
+        _ => "Lacquered"
+    }
+}
+
+/// Lower-case ASCII byte.
+priv fn ct_low(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// Whether word a[ai..ae] and word b[bi..be] are equal, or one starts the other (at least 4 letters).
+priv fn ct_word_clash(a: str, ai: u64, ae: u64, b: str, bi: u64, be: u64) -> bool {
+    let n = std.num.min(ae - ai, be - bi)
+    if n < 3 { return false }
+    if ae - ai == be - bi || n >= 4 {
+        for k in 0..n {
+            if ct_low(a.byte(ai + k)) != ct_low(b.byte(bi + k)) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn ct_sep(b: u8) -> bool { b == ' ' || b == '-' }
+
+/// Whether some word of `a` and some word of `b` repeat or start one another.
+pub fn ct_clash(a: str, b: str) -> bool {
+    let i: u64 = 0
+    while i < a.len() {
+        let ie = i
+        while ie < a.len() && !ct_sep(a.byte(ie)) { ie += 1 }
+        let j: u64 = 0
+        while j < b.len() {
+            let je = j
+            while je < b.len() && !ct_sep(b.byte(je)) { je += 1 }
+            if ct_word_clash(a, i, ie, b, j, je) { return true }
+            j = je + 1
+        }
+        i = ie + 1
+    }
+    false
+}
+
+priv fn ct_clashes_any(words: Vec<CtWord>, w: str) -> bool {
+    for x in words {
+        if ct_clash(x.text, w) { return true }
+    }
+    false
+}
+
+/// Adjective for a part the assembler fitted.
+priv fn ct_fit_word(form: u32) -> str {
+    match form {
+        4 => "Weighted"
+        5 => "Armoured"
+        6 => "Braced"
+        7 => "Piped"
+        8 => "Adjustable"
+        9 => "Sprung"
+        10 => "Cogged"
+        11 => "Brick-Lined"
+        13 => "Timbered"
+        14 => "Lined"
+        19 => "Windowed"
+        20 => "Oil-Fed"
+        21 => "Ballasted"
+        27 => "Spoked"
+        17 => "Cased"
+        24 => "Framed"
+        _ => ""
+    }
+}
+
+priv fn ct_qual(mut quals: Vec<CtWord>, move w: CtWord) {
+    if w.text.is_empty() { return }
+    for q in quals {
+        if q.text == w.text { return }
+    }
+    quals.push(w)
+}
+
+/// The name of an invented item. Pure in its arguments: properties, key, lineage hash, the curated
+/// name it grew from ("" for none) with the traits that name already says, tier and length limit.
+pub fn ct_name(p: CtProps, key: u64, lin: u64, stem: str, stem_traits: u32, tier: u32, max: u64) -> str {
+    let h = ct_mix(key)
+    let hl = ct_mix(lin)
+    let noun = if stem.is_empty() { ct_noun(p, hl) } else { CtNoun { word: stem.clone(), absorbs: stem_traits, mat: false } }
+    if p.form == CT_F_SLAG { return noun.word }
+    let chosen: Vec<CtWord> = [CtWord { text: noun.word.clone(), slot: 5 }]
+    // Qualities, most telling first: what the last step did, then older work and traits, then colour.
+    let quals: Vec<CtWord> = []
+    let say = (p.traits | p.fresh) & ~noun.absorbs & ~ct_form_traits(p.form)
+    if p.lastwork != 0 { ct_qual(mut quals, CtWord { text: ct_work_word(p.lastwork, p, hl), slot: 1 }) }
+    if (p.fresh & CT_T_COLOURED) != 0 { ct_qual(mut quals, CtWord { text: ct_hue_word(p.hue), slot: 2 }) }
+    if (p.fresh & CT_T_PAIRED) != 0 { ct_qual(mut quals, ct_trait_word(CT_T_PAIRED, hl)) }
+    for t in CT_TRAIT_ORDER {
+        if (p.fresh & say & t) != 0 { ct_qual(mut quals, ct_trait_word(t, hl)) }
+    }
+    if p.lastfit != 0 { ct_qual(mut quals, CtWord { text: ct_fit_word(p.lastfit - 1), slot: 1 }) }
+    for bit in [CT_W_VAT, CT_W_LOOM, CT_W_LATHE, CT_W_PRESS, CT_W_FURNACE] {
+        if (p.work & bit) != 0 { ct_qual(mut quals, CtWord { text: ct_work_word(bit, p, hl), slot: 1 }) }
+    }
+    if (say & CT_T_PAIRED) != 0 { ct_qual(mut quals, ct_trait_word(CT_T_PAIRED, hl)) }
+    for t in CT_TRAIT_ORDER {
+        if (say & t) != 0 { ct_qual(mut quals, ct_trait_word(t, hl)) }
+    }
+    if p.hue != CT_H_NONE && (stem.is_empty() || (stem_traits & CT_T_COLOURED) == 0) {
+        ct_qual(mut quals, CtWord { text: ct_hue_word(p.hue), slot: 2 })
+    }
+    for f in 0..CT_F_COUNT {
+        if (p.fits & (1u32 << f)) != 0 { ct_qual(mut quals, CtWord { text: ct_fit_word(f), slot: 1 }) }
+    }
+    let style = ct_pick(h, 11, 100)
+    let big = ct_rank(p.form) >= 2
+    let inventor = tier >= 6 && big && style < 30
+    let prefixed = !inventor && tier >= 4 && big && style < 50
+    let budget: u32 = if inventor { 1 } else { 2 }
+    let taken: u32 = 0
+    // Priority of each chosen quality, to know which to give up first.
+    for q in quals {
+        if taken >= budget { break }
+        if ct_clashes_any(chosen, q.text) { continue }
+        chosen.push(CtWord { text: q.text.clone(), slot: q.slot })
+        taken += 1
+    }
+    let mw: str = if p.mat == CT_M_CHEMICAL { ct_mat_word(ct_treat_mat(p), hl) } else { ct_mat_word(p.mat, hl) }
+    if noun.mat && !mw.is_empty() && !ct_clashes_any(chosen, mw) {
+        chosen.push(CtWord { text: mw, slot: 3 })
+    }
+    if inventor {
+        let who: str = ct_one(CT_SURNAMES, h, 13)
+        who.push("'s")
+        chosen.push(CtWord { text: who, slot: 0 })
+        if ct_pick(h, 14, 2) == 0 && !ct_clashes_any(chosen, "Patent") {
+            chosen.push(CtWord { text: "Patent", slot: 0 })
+        }
+    } else if prefixed {
+        let steam = (p.form == CT_F_ENGINE || p.form == CT_F_VEHICLE || p.form == CT_F_BOAT) && ct_has(p, CT_T_POWERED)
+        let pre: str = if steam && ct_pick(h, 15, 3) == 0 { ct_one(CT_STEAM_PREFIXES, h, 16) } else { ct_one(CT_PREFIXES, h, 16) }
+        if !ct_clashes_any(chosen, pre) { chosen.push(CtWord { text: pre, slot: 0 }) }
+    }
+    // `chosen` is in priority order (noun, qualities, material, prefix); print it in English order.
+    let order: Vec<u64> = []
+    for slot in 0..6u32 {
+        for i in 0..chosen.len() {
+            if chosen[i].slot == slot { order.push(i) }
+        }
+    }
+    let skip: u64 = 0
+    loop (round: u32 = 0) {
+        let s = ct_join_order(chosen, order, skip)
+        if s.len() <= max || round > 8 { break s }
+        let drop = ct_drop_index(chosen, skip)
+        if drop >= chosen.len() { break s }
+        skip = skip | (1u64 << drop)
+        continue(round + 1)
+    }
+}
+
+priv fn ct_join_order(words: Vec<CtWord>, order: Vec<u64>, skip: u64) -> str {
+    let s: str = ""
+    for i in order {
+        if (skip >> i) & 1 == 1 { continue }
+        if !s.is_empty() { s.push(" ") }
+        s.push(words[i].text)
+    }
+    s
+}
+
+priv fn ct_live(skip: u64, i: u64) -> bool { (skip >> i) & 1 == 0 }
+
+priv fn ct_is_qual(w: CtWord) -> bool { w.slot == 1 || w.slot == 2 || w.slot == 4 }
+
+priv fn ct_possessive(w: CtWord) -> bool { w.slot == 0 && w.text.ends_with("'s") }
+
+/// Which word to give up next when a name is too long: "Patent", a plain prefix, the least telling
+/// quality while two are left, the material, the inventor, the last quality.
+priv fn ct_drop_index(words: Vec<CtWord>, skip: u64) -> u64 {
+    let n = words.len()
+    for i in 0..n { if ct_live(skip, i) && words[i].slot == 0 && words[i].text == "Patent" && ct_has_possessive(words, skip) { return i } }
+    for i in 0..n { if ct_live(skip, i) && words[i].slot == 0 && !ct_possessive(words[i]) { return i } }
+    let quals: u64 = 0
+    for i in 0..n { if ct_live(skip, i) && ct_is_qual(words[i]) { quals += 1 } }
+    if quals > 1 {
+        let i = n
+        while i > 0 {
+            i -= 1
+            if ct_live(skip, i) && ct_is_qual(words[i]) { return i }
+        }
+    }
+    for i in 0..n { if ct_live(skip, i) && words[i].slot == 3 { return i } }
+    for i in 0..n { if ct_live(skip, i) && words[i].slot == 0 { return i } }
+    for i in 0..n { if ct_live(skip, i) && words[i].slot != 5 { return i } }
+    n
+}
+
+priv fn ct_has_possessive(words: Vec<CtWord>, skip: u64) -> bool {
+    for i in 0..words.len() { if ct_live(skip, i) && ct_possessive(words[i]) { return true } }
+    false
+}

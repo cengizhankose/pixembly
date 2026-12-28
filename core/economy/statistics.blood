@@ -1,0 +1,41 @@
+/// Income series and the investor who keeps the factory from a dead end.
+namespace pix
+
+/// The cheapest line that earns: an extractor, a furnace, a depot and a few belts.
+pub const MIN_LINE: u64 = 80
+/// What the investor tops the factory up to.
+pub const INVESTOR_TARGET: u64 = 120
+
+/// Once a minute: the last minute's income joins the series (60 points kept).
+pub fn ec_series_push(mut e: Economy) {
+    if e.series.len() >= 60 {
+        let n = e.series.len()
+        for j in 0..n - 1 { e.series[j] = e.series[j + 1] }
+        e.series.truncate(n - 1)
+    }
+    e.series.push(e.minute_income / 1000)
+    e.minute_income = 0
+}
+
+/// Once a second: money, buildings and stock below a minimal line bring an investor.
+pub fn ec_investor(mut e: Economy, c: Catalog) {
+    let total = e.money.saturating_add(e.assets).saturating_add(ec_stock_value(e, c))
+    if total >= MIN_LINE { return }
+    let grant = INVESTOR_TARGET - total
+    e.money += grant
+    e.grants = e.grants.saturating_add(grant)
+    e.emit(EC_EV_INVESTOR, ec_i32(grant), 0, 0, 0, 0)
+}
+
+/// The item that has earned the most, or `NONE`.
+pub fn ec_best_item(e: Economy) -> u32 {
+    let best = NONE
+    let most: u64 = 0
+    for i in 0..e.earned.len() {
+        if e.earned[i] > most {
+            most = e.earned[i]
+            best = i.to_u32()
+        }
+    }
+    best
+}

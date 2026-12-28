@@ -5,6 +5,7 @@
  *   bun screen-run.ts <url> <folder for pictures> [last charter to play, default 9]
  */
 import { mkdirSync } from 'node:fs';
+import type { Charter } from '../../web/src/core/core';
 import { Kind, type Dir } from '../../web/src/core/ids';
 import { Bot, Stuck, type Hands } from './bot';
 import { Tab } from './cdp';
@@ -111,7 +112,7 @@ const hands: Hands = {
   },
   hud: () => core('hud()'),
   async charter() {
-    const c = await core<{ n: number; title: string; text: string; goals: never[]; unlocks: never[] }>('query(23)');
+    const c = await core<Charter>('query(23)');
     if (c.n > last) throw new Finished();
     return c;
   },

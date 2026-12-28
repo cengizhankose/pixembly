@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent } from 'react';
 import { session } from '../game/session';
 import { useGame, type Settings as S } from '../game/store';
+import { DEFAULT_SERVER } from '../online/client';
 import { Dialog } from './common';
 
 function Volume({ id, label, k }: { id: string; label: string; k: 'master' | 'music' | 'effects' }) {
@@ -93,14 +94,14 @@ export function Settings() {
             className="field"
             type="url"
             inputMode="url"
-            placeholder="http://127.0.0.1:5190"
+            placeholder={DEFAULT_SERVER || 'https://'}
             value={server}
             onChange={(e) => setServer(e.target.value)}
             onBlur={() => session.updateSettings({ server })}
             onKeyDown={(e) => e.key === 'Enter' && session.updateSettings({ server })}
           />
         </div>
-        <p className="muted small">Optional. Used for world-first patents, visits and trades. Leave empty for the default; the game never needs it.</p>
+        <p className="muted small">Optional. Used for world-first patents, visits and trades. The game never needs it.</p>
       </fieldset>
     </Dialog>
   );

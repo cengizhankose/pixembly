@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { mountTitle } from '../render';
 import { session } from '../game/session';
 import { useGame } from '../game/store';
+import { DEFAULT_SERVER } from '../online/client';
 
 export function Title() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -22,6 +23,7 @@ export function Title() {
     }
   }, [reduced]);
 
+  const online = useGame((s) => (s.settings.server || DEFAULT_SERVER) !== '');
   const ready = core === 'ready';
   return (
     <main className="title" aria-labelledby="title-heading">
@@ -40,9 +42,11 @@ export function Title() {
         <button type="button" data-new-factory className={`btn ${hasSave ? 'blue' : 'orange'} big`} disabled={!ready} onClick={() => session.newFactory()}>
           New factory
         </button>
-        <button type="button" className="btn metal" disabled={!ready} onClick={() => session.openPanel('online')}>
-          Visit other factories
-        </button>
+        {online && (
+          <button type="button" className="btn metal" disabled={!ready} onClick={() => session.openPanel('online')}>
+            Visit other factories
+          </button>
+        )}
         <button type="button" className="btn metal" onClick={() => session.openPanel('settings')}>
           Settings
         </button>

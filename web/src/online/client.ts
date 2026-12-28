@@ -24,7 +24,10 @@ export type Result<T> =
   | { ok: false; offline: true; message: string }
   | { ok: false; offline: false; status: number; message: string; retryAfter: number | null };
 
-export const DEFAULT_SERVER = 'http://127.0.0.1:5190';
+const fromBuild: unknown = import.meta.env.VITE_PIXEMBLY_SERVER;
+/** Empty in a release built without a registry: a public page must not call the visitor's own machine. */
+export const DEFAULT_SERVER =
+  typeof fromBuild === 'string' && fromBuild !== '' ? fromBuild.replace(/\/+$/, '') : import.meta.env.DEV ? 'http://127.0.0.1:5190' : '';
 const SERVER_KEY = 'pixembly.server';
 const TOKEN_KEY = 'pixembly.online.token';
 const FACTORY_KEY = 'pixembly.online.factory';
@@ -39,12 +42,9 @@ function storage(): Storage | null {
   }
 }
 
-/** Read on every request, so a change in Settings applies at once. */
+/** Read on every request, so a change in Settings applies at once. Empty when there is no registry. */
 export function serverUrl(): string {
-  const saved = storage()?.getItem(SERVER_KEY)?.trim();
-  if (saved) return saved.replace(/\/+$/, '');
-  const fromBuild: unknown = import.meta.env.VITE_PIXEMBLY_SERVER;
-  return typeof fromBuild === 'string' && fromBuild !== '' ? fromBuild.replace(/\/+$/, '') : DEFAULT_SERVER;
+  return storage()?.getItem(SERVER_KEY)?.trim().replace(/\/+$/, '') || DEFAULT_SERVER;
 }
 
 export interface Identity {
@@ -104,6 +104,8 @@ interface Send {
 }
 
 async function send(path: string, opts: Send): Promise<Result<Response>> {
+  const server = serverUrl();
+  if (server === '') return { ok: false, offline: true, message: 'No registry is set up' };
   const headers: Record<string, string> = {};
   let body: BodyInit | undefined;
   if (opts.json !== undefined) {
@@ -121,7 +123,7 @@ async function send(path: string, opts: Send): Promise<Result<Response>> {
   }
   let res: Response;
   try {
-    res = await fetch(serverUrl() + path, {
+    res = await fetch(server + path, {
       method: opts.method ?? (body === undefined ? 'GET' : 'POST'),
       headers,
       body,

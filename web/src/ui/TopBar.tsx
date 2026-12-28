@@ -3,6 +3,7 @@ import { perMinute, short } from '../game/format';
 import { session } from '../game/session';
 import { CHARTER_TITLES } from '../game/slots';
 import { useGame, type Panel } from '../game/store';
+import { DEFAULT_SERVER } from '../online/client';
 import { Bar, Glyph, Money, type GlyphName } from './common';
 
 const LETTERS: [string, 'blue' | 'orange' | 'metal'][] = [
@@ -55,6 +56,7 @@ export function TopBar() {
   const charterOpen = useGame((s) => s.charterOpen);
   const hallOpen = useGame((s) => s.kinds.some((k) => k.kind === Kind.hall && k.unlocked));
   const visiting = useGame((s) => s.visiting);
+  const online = useGame((s) => (s.settings.server || DEFAULT_SERVER) !== '');
   if (!hud) return null;
   const endless = hud.charter > 8;
 
@@ -113,7 +115,7 @@ export function TopBar() {
         <NavButton panel="contracts" glyph="contract" label="Contracts" />
         {hallOpen && <NavButton panel="exhibition" glyph="trophy" label="Exhibition" />}
         <NavButton panel="telegrams" glyph="mail" label="Telegrams" badge={unread} />
-        {!visiting && <NavButton panel="online" glyph="globe" label="Visit" />}
+        {online && !visiting && <NavButton panel="online" glyph="globe" label="Visit" />}
         <button type="button" className="nav-btn" disabled={!canUndo} aria-label="Undo last build (Ctrl+Z)" title="Undo last build (Ctrl+Z)" onClick={() => session.undo()}>
           <Glyph name="undo" />
           <span className="nav-label">Undo</span>

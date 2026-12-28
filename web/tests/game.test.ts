@@ -1,3 +1,4 @@
+import { stepsTo } from '../src/game/recipes';
 import { describe, expect, test } from 'bun:test';
 import type { GameEvent } from '../src/core/core';
 import { Ev, Kind } from '../src/core/ids';
@@ -245,5 +246,25 @@ describe('tutorial', () => {
     expect(c.current?.id).toBe('press');
     expect(c.syncCharter(3)).toBe(true);
     expect(c.done).toBe(true);
+  });
+});
+
+describe('the way to a goal', () => {
+  const NO = 0xffffffff;
+  const raw = { a: NO, b: NO, raw: true, made: false };
+  // 0 ore, 1 ingot (made), 2 steel, 3 plate, 4 pipe, 5 engine = plate + pipe; both need steel.
+  const items = [
+    raw,
+    { a: 0, b: NO, raw: false, made: true },
+    { a: 1, b: NO, raw: false, made: false },
+    { a: 2, b: NO, raw: false, made: false },
+    { a: 3, b: NO, raw: false, made: false },
+    { a: 3, b: 4, raw: false, made: false },
+  ];
+  test('lists each missing part once, in making order', () => {
+    expect(stepsTo(5, (i) => items[i] ?? null)).toEqual([2, 3, 4, 5]);
+  });
+  test('shows the goal itself even when it was made before', () => {
+    expect(stepsTo(1, (i) => items[i] ?? null)).toEqual([1]);
   });
 });

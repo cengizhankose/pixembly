@@ -865,40 +865,29 @@ legend {
   color: var(--gold);
 }
 /* How a goal is made: machine and inputs, with never-made inputs broken down beneath. */
-.recipe-tree {
+.goals .how {
+  grid-column: 1 / -1;
   list-style: none;
-  margin: 0;
-  padding: 0 0 0 10px;
+  margin: 2px 0 4px;
+  padding: 4px 0 4px 8px;
   border-left: 2px solid var(--navy-4);
 }
-.recipe-tree:empty {
-  display: none;
-}
-.recipe-tree.top {
-  grid-column: 1 / -1;
-  margin-top: 2px;
-  padding-left: 8px;
-}
-.recipe {
-  font-size: 12px;
-  color: var(--text-dim);
-}
-.recipe-row {
+.goals .how li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 5px;
+  gap: 0 8px;
   padding: 2px 0;
+  font-size: 12px;
 }
-.recipe-machine,
-.recipe-in {
+.how-out,
+.how-in {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
-.recipe-in,
-.recipe-out {
-  color: var(--text);
+.how-in {
+  color: var(--text-dim);
 }
 .charter-steps {
   margin: 8px 0 0;

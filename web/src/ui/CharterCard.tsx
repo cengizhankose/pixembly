@@ -1,14 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { Charter } from '../core/core';
 import { Kind, NONE } from '../core/ids';
+import { inputsOf, stepsTo } from '../game/recipes';
 import { session } from '../game/session';
 import { KIND_NAME, whereIs } from '../game/slots';
 import { useGame } from '../game/store';
 import { Bar, Glyph, ItemIcon, KindIcon } from './common';
 
 const RECIPES_KEY = 'pixembly.charterRecipes';
-/** Deep enough for the steam engine's chain; deeper than this the player has made the parts already. */
-const MAX_DEPTH = 4;
 
 /** The player's last choice, or null for the default: open, or nobody would know how to make the goods. */
 function savedRecipes(): boolean | null {
@@ -20,50 +19,31 @@ function savedRecipes(): boolean | null {
   }
 }
 
-/**
- * How item `i` is made: its machine and inputs. Inputs the player has never made get their own recipe
- * underneath, down to things already made or dug, so a new goal can be built from what is known.
- */
-function Recipe({ i, top, depth, seen }: { i: number; top: boolean; depth: number; seen: readonly number[] }) {
-  const info = session.item(i);
-  if (!info || info.raw) return null;
-  const inputs = [info.a, info.b].filter((x) => x >= 0 && x !== NONE);
-  const machine = info.machine as Kind;
+/** The way to a goal from what the player already makes, one machine per line, first step on top. */
+function Steps({ goal, label }: { goal: number; label: string }) {
   return (
-    <li className="recipe">
-      <span className="recipe-row">
-        {!top && (
-          <>
-            <ItemIcon item={info} size={16} />
-            <span className="recipe-out">{info.name}</span>
-            <span className="muted">=</span>
-          </>
-        )}
-        <span className="recipe-machine" title={KIND_NAME[machine]}>
-          <KindIcon kind={machine} size={16} />
-          {top && <span>{KIND_NAME[machine] ?? 'A machine'}:</span>}
-        </span>
-        {inputs.map((x, n) => {
-          const input = session.item(x);
-          return (
-            <span key={n} className="recipe-in">
-              {n > 0 && <span className="muted">+</span>}
-              <ItemIcon item={input} size={16} />
-              <span>{input?.name ?? '?'}</span>
+    <ol className="how" aria-label={`How ${label} is made`}>
+      {stepsTo(goal, (i) => session.item(i)).map((i) => {
+        const info = session.item(i)!;
+        const machine = info.machine as Kind;
+        return (
+          <li key={i}>
+            <span className="how-out">
+              <ItemIcon item={info} size={16} />
+              {info.name}
             </span>
-          );
-        })}
-      </span>
-      {depth < MAX_DEPTH && (
-        <ul className="recipe-tree">
-          {inputs.map((x) => {
-            const input = session.item(x);
-            if (!input || input.raw || input.made || seen.includes(x)) return null;
-            return <Recipe key={x} i={x} top={false} depth={depth + 1} seen={[...seen, x]} />;
-          })}
-        </ul>
-      )}
-    </li>
+            <span className="how-in">
+              <span title={KIND_NAME[machine]} role="img" aria-label={`${KIND_NAME[machine]} with`}>
+                <KindIcon kind={machine} size={16} />
+              </span>
+              {inputsOf(info)
+                .map((x) => session.item(x)?.name ?? '?')
+                .join(' + ')}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -147,9 +127,7 @@ export function CharterCard() {
                 </span>
                 <Bar value={g.need > 0 ? g.have / g.need : 1} label={`${g.label} progress`} tone={done ? 'orange' : 'blue'} />
                 {item && recipes && !done && (
-                  <ul className="recipe-tree top" aria-label={`How ${g.label} is made`}>
-                    <Recipe i={g.item} top depth={0} seen={[g.item]} />
-                  </ul>
+                  <Steps goal={g.item} label={g.label} />
                 )}
               </li>
             );

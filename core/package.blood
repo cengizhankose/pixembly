@@ -1,0 +1,10 @@
+/// Pixembly: the whole game simulation, compiled to one freestanding Wasm module.
+/// No capabilities, no host imports, no `unsafe`.
+Package {
+    name: "pixembly"
+    src: "."
+    entry: "pix.version"
+    deps: []
+    caps: []
+    ffi: Ffi { symbols: ["px_*"] }
+}

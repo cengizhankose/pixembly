@@ -1,0 +1,41 @@
+/// The Wasm surface. `web/src/core/core.ts` is the other half; `docs/CONTRACT.md` is the agreement.
+namespace pix
+
+pub struct Probe { ticks: u32, log: Vec<u32> }
+
+@export("px_new")
+pub fn px_new(seed: u32) -> u64 { std.hot.box_new<Probe>(Probe { ticks: seed, log: [] }) }
+
+@export("px_drop")
+pub fn px_drop(h: u64) -> bool { std.hot.try_box_drop<Probe>(h) }
+
+@export("px_step")
+pub fn px_step(h: u64, ticks: u32) -> u32 {
+    let .Some(w) = std.hot.try_box_take<Probe>(h) else { return 0 }
+    defer { std.hot.box_put<Probe>(h, move w) }
+    for _ in 0..ticks {
+        w.ticks += 1
+        w.log.push(w.ticks)
+    }
+    w.ticks
+}
+
+@export("px_hud")
+pub fn px_hud(h: u64, mut out: [f64]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<Probe>(h) else { return 0 }
+    defer { std.hot.box_put<Probe>(h, move w) }
+    if out.len() < 2 { return 0 }
+    out[0] = w.ticks.to_f64()
+    out[1] = w.log.len().to_f64()
+    2
+}
+
+@export("px_load")
+pub fn px_load(bytes: [u8]) -> u64 {
+    let copy: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+    for b in bytes { copy.push(b) }
+    let r = Reader.new(move copy)
+    let t = r.u32()
+    if r.bad { return 0 }
+    px_new(t)
+}

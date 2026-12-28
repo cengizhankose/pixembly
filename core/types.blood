@@ -1,0 +1,146 @@
+/// Shared vocabulary. Everything else in `core/` may depend on this file; it depends on nothing.
+namespace pix
+
+/// Save and ABI version. Bump when either changes shape.
+pub const VERSION: u32 = 1
+
+pub fn version() -> u32 { VERSION }
+
+/// "No item", "no building", "absent".
+pub const NONE: u32 = 0xFFFF_FFFF
+
+pub const MAP_W: u32 = 256
+pub const MAP_H: u32 = 256
+pub const TICKS_PER_SECOND: u32 = 20
+
+pub const DIR_N: u32 = 0
+pub const DIR_E: u32 = 1
+pub const DIR_S: u32 = 2
+pub const DIR_W: u32 = 3
+
+pub const RAW_COUNT: u32 = 8
+
+pub const K_BELT: u32 = 1
+pub const K_SPLITTER: u32 = 2
+pub const K_TUNNEL: u32 = 3
+pub const K_SORTER: u32 = 4
+pub const K_EXPRESS: u32 = 5
+pub const K_EXTRACTOR: u32 = 6
+pub const K_FURNACE: u32 = 7
+pub const K_PRESS: u32 = 8
+pub const K_LATHE: u32 = 9
+pub const K_LOOM: u32 = 10
+pub const K_ASSEMBLER: u32 = 11
+pub const K_VAT: u32 = 12
+pub const K_DEPOT: u32 = 13
+pub const K_DRIVE: u32 = 14
+pub const K_RAIL: u32 = 15
+pub const K_HALL: u32 = 16
+pub const KIND_COUNT: u32 = 17
+
+pub const ERR_BOUNDS: i32 = -1
+pub const ERR_OCCUPIED: i32 = -2
+pub const ERR_DEPOSIT: i32 = -3
+pub const ERR_MONEY: i32 = -4
+pub const ERR_LOCKED: i32 = -5
+pub const ERR_NOTHING: i32 = -6
+pub const ERR_FORBIDDEN: i32 = -7
+pub const ERR_ALREADY: i32 = -8
+pub const ERR_MISSING: i32 = -9
+pub const ERR_ARGUMENT: i32 = -10
+
+pub const EV_BUILT: i32 = 1
+pub const EV_REMOVED: i32 = 2
+pub const EV_PRODUCED: i32 = 3
+pub const EV_INVENTION: i32 = 4
+pub const EV_PATENTED: i32 = 5
+pub const EV_RIVAL_PATENT: i32 = 6
+pub const EV_CHARTER: i32 = 7
+pub const EV_CONTRACT_NEW: i32 = 8
+pub const EV_CONTRACT_DONE: i32 = 9
+pub const EV_CONTRACT_LOST: i32 = 10
+pub const EV_SOLD: i32 = 11
+pub const EV_WON: i32 = 12
+pub const EV_RIVAL_PROGRESS: i32 = 13
+pub const EV_ROTATED: i32 = 14
+pub const EV_JURY_LOST: i32 = 15
+/// Numbers per event: the type, then five arguments.
+pub const EVENT_STRIDE: u64 = 6
+
+/// One product. Everything here is a pure function of how it is made, so every player who finds the
+/// same path gets the same item. `key` is the identity across saves and players.
+pub struct Item {
+    pub key: u64
+    pub name: str
+    /// Icon template index, see `web/src/render/shapes.ts`.
+    pub shape: u32
+    /// Main, light and dark colour as 0xRRGGBB.
+    pub c0: u32
+    pub c1: u32
+    pub c2: u32
+    pub tier: u32
+    pub value: u64
+    /// Market family: products of one family share part of their demand.
+    pub family: u32
+    pub scrap: bool
+    /// How it was first made in this save. `machine` is 0 for raw resources; `b` may be `NONE`.
+    pub machine: u32
+    pub a: u32
+    pub b: u32
+}
+
+/// Reads a save. Never traps on a damaged file: `bad` turns true and every later read gives zero.
+pub struct Reader {
+    pub bytes: Vec<u8>
+    pub at: u64
+    pub bad: bool
+}
+
+pub fn Reader.new(move bytes: Vec<u8>) -> Reader { Reader { bytes: move bytes, at: 0, bad: false } }
+
+pub fn Reader.u8(mut r: Reader) -> u8 {
+    if r.bad || r.at >= r.bytes.len() {
+        r.bad = true
+        return 0
+    }
+    let b = r.bytes[r.at]
+    r.at += 1
+    b
+}
+
+pub fn Reader.u32(mut r: Reader) -> u32 {
+    let v: u32 = 0
+    for i in 0..4u32 { v = v | (r.u8().to_u32() << (i * 8)) }
+    v
+}
+
+pub fn Reader.u64(mut r: Reader) -> u64 {
+    let lo = r.u32().to_u64()
+    let hi = r.u32().to_u64()
+    lo | (hi << 32)
+}
+
+/// A length read from a file, refused when it cannot fit in what is left (each entry needs at least
+/// `least` bytes), so a damaged file cannot ask for gigabytes.
+pub fn Reader.count(mut r: Reader, least: u64) -> u64 {
+    let n = r.u32().to_u64()
+    if r.bad || n * least > r.bytes.len() - r.at {
+        r.bad = true
+        return 0
+    }
+    n
+}
+
+test "a reader survives a file that ends early" {
+    let r = Reader.new([1, 0, 0, 0, 9])
+    assert r.u32() == 1
+    assert r.u64() == 9 || r.bad
+    assert r.bad
+    assert r.u32() == 0
+}
+
+test "a reader refuses an impossible length" {
+    let r = Reader.new([255, 255, 255, 255, 1])
+    assert r.count(4) == 0
+    assert r.bad
+}

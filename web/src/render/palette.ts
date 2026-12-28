@@ -3,11 +3,11 @@
 export const OUTLINE = 0x0e0f16;
 
 export const NAVY = {
-  cell: 0x1f2234,
-  cellAlt: 0x1c1f30,
-  cellLight: 0x23273b,
-  line: 0x161826,
-  speck: 0x282c42,
+  cell: 0x21243a,
+  cellAlt: 0x1e2135,
+  cellLight: 0x262a41,
+  line: 0x13151f,
+  speck: 0x2b2f47,
 } as const;
 
 export const BLUE = { main: 0x2f8fe0, light: 0x5cc8ff, dark: 0x1f5fb0, deep: 0x163f7a } as const;

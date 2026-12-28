@@ -70,14 +70,17 @@ for (const [w, h, name, mobile] of [[1440, 900, 'desktop', false], [1024, 640, '
   await t.close();
 }
 
-const o = await Tab.open(new URL('/inbox', url).href, 1200, 900, false, true);
-await o.until(`!document.getElementById('login').hidden`);
-await o.clickOn('#password');
-await o.send('Input.insertText', { text: password });
-await o.clickOn('#login button');
-await o.until(`!document.getElementById('box').hidden && document.querySelectorAll('#list li').length >= 3`);
-check('the inbox shows the letters as plain text', await o.eval(`document.querySelector('#list .text').innerText.includes('<b>x</b>') && !document.querySelector('#list b')`));
-await o.shot(`${out}/inbox.png`);
-await o.close();
+// An empty password skips the owner's side, for runs against the live site.
+if (password) {
+  const o = await Tab.open(new URL('/inbox', url).href, 1200, 900, false, true);
+  await o.until(`!document.getElementById('login').hidden`);
+  await o.clickOn('#password');
+  await o.send('Input.insertText', { text: password });
+  await o.clickOn('#login button');
+  await o.until(`!document.getElementById('box').hidden && document.querySelectorAll('#list li').length >= 3`);
+  check('the inbox shows the letters as plain text', await o.eval(`document.querySelector('#list .text').innerText.includes('<b>x</b>') && !document.querySelector('#list b')`));
+  await o.shot(`${out}/inbox.png`);
+  await o.close();
+}
 console.log(failures ? `${failures} FAILED` : 'all good');
 process.exit(failures ? 1 : 0);

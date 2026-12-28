@@ -256,6 +256,7 @@ pub fn World.building_json(w: World, arg: i32, mut out: std.bytes.Bytes) {
     }
     out.push_str("]")
     sm_jkey(mut out, "filter", (if k == K_SORTER { w.ma[b] } else { NONE }).to_u64())
+    if sm_waiting(w, b) { out.push_str(",\"waiting\":true") }
     out.push_str(",\"boosted\":")
     out.push_str(if (sm_is_machine(k) || k == K_EXTRACTOR) && w.boosted(b) { "true" } else { "false" })
     let fuel: u64 = if k == K_DRIVE { w.man[b].to_u64() + w.mbn[b].to_u64() + w.mon[b].to_u64() } else { 0 }

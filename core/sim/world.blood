@@ -10,7 +10,8 @@ pub const SM_CAP: u32 = 4
 pub const SM_CAP_TUNNEL: u32 = 12
 pub const SM_TUNNEL_REACH: i32 = 5
 pub const SM_EXTRACT_TICKS: u16 = 30
-pub const SM_SOLO_TICKS: u32 = 100
+/// Ticks a two-input machine holds one kind before it may craft (a, a).
+pub const SM_SOLO_TICKS: u32 = 200
 pub const SM_DRIVE_RANGE: i32 = 3
 pub const SM_DRIVE_HOLD: u32 = 5
 pub const SM_ASSET_PERIOD: u32 = 200

@@ -62,14 +62,21 @@ async function inPanel(key: string, panel: string, selector: string): Promise<bo
 const placed: Record<string, number> = {};
 const hands: Hands = {
   async place(kind, x, y, dir) {
-    await hold(kind, dir);
-    const p = await show(x, y);
-    await tab.click(p.x, p.y);
     placed[kind] = (placed[kind] ?? 0) + 1;
-    const b = await core<{ kind: number; dir: number } | null>(`buildingAt(${x}, ${y})`);
-    if (b?.kind === kind) return 0;
-    await shot(`failed-place-${kind}`);
-    return core<number>(`check(${kind}, ${x}, ${y}, ${dir})`);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await hold(kind, dir);
+      const p = await show(x, y);
+      const under = await tab.eval<string>(`(() => { const e = document.elementFromPoint(${p.x}, ${p.y}); return e ? e.tagName + '.' + e.className : 'none'; })()`);
+      await tab.click(p.x, p.y);
+      const b = await core<{ kind: number; dir: number } | null>(`buildingAt(${x}, ${y})`);
+      if (b?.kind === kind) return 0;
+      const code = await core<number>(`check(${kind}, ${x}, ${y}, ${dir})`);
+      console.log(`missed click: kind ${kind} at ${x},${y}, screen ${Math.round(p.x)},${Math.round(p.y)} over ${under}, check ${code}`);
+      await shot(`missed-${kind}`);
+      if (code < 0) return code;
+      await Bun.sleep(400);
+    }
+    return -7;
   },
   async remove(x, y) {
     const p = await show(x, y);

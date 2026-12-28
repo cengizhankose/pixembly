@@ -413,7 +413,7 @@ test "sorter: matches go straight on, the rest left and right" {
 
 // ── Machines ───────────────────────────────────────────────────────────────
 
-test "machines: two-input slots, a third kind waits, and (a, a) after 100 ticks" {
+test "machines: two-input slots take any second kind, a third waits, and (a, a) after 200 ticks" {
     let w = tw(15)
     let m = tplace(mut w, K_ASSEMBLER, 100, 100, DIR_E)
     assert sm_accept(mut w, m, DIR_W, 3, OF_DO)
@@ -426,21 +426,135 @@ test "machines: two-input slots, a third kind waits, and (a, a) after 100 ticks"
     assert w.mw[m] != NONE
     assert w.mia[m] == 3
     assert w.mib[m] == 0
-    // Brick + Brick: only one kind for 100 ticks.
+    // Slot b is empty now and has no kind: any kind but a's may take it.
+    assert w.mb[m] == NONE
+    assert sm_accept(mut w, m, DIR_S, 6, OF_DO)
+    // Brick + Brick with no feeder at all: one kind for 200 ticks.
     let v = tw(15)
     let n = tplace(mut v, K_VAT, 100, 100, DIR_E)
     let brick = v.cat.by_key(sm_fnv("brick"))
     assert sm_accept(mut v, n, DIR_W, brick, OF_DO)
     assert sm_accept(mut v, n, DIR_W, brick, OF_DO)
-    tsteps(mut v, 98)
+    tsteps(mut v, 198)
     assert v.mw[n] == NONE
+    let _ = v.query(1, 100 * 256 + 100)
+    assert (v.qbuf.to_str() ?? "").contains("\"waiting\":true")
     tsteps(mut v, 4)
     assert v.mw[n] != NONE
     assert v.mia[n] == brick
     assert v.mib[n] == brick
-    // Emptied, it forgets its kinds.
     assert v.ma[n] == NONE
     assert v.mb[n] == NONE
+}
+
+test "machines: chained assemblers whose second lines arrive late still make the right item" {
+    let w = tw(24)
+    let a1 = tplace(mut w, K_ASSEMBLER, 100, 100, DIR_E)
+    let a2 = tplace(mut w, K_ASSEMBLER, 101, 100, DIR_E)
+    let _ = tplace(mut w, K_DEPOT, 102, 100, DIR_E)
+    let xs = tplace(mut w, K_BELT, 99, 100, DIR_E)
+    // Only the first ingredient for a while: both machines make twins of what they hold.
+    for _ in 0..900 {
+        let _ = tfeed(mut w, xs, 0)
+        w.step()
+    }
+    assert w.crafted_out > 0
+    let ys = tplace(mut w, K_BELT, 100, 101, DIR_N)
+    let ps = tplace(mut w, K_BELT, 101, 99, DIR_S)
+    let right = false
+    let twins_after: u32 = 0
+    for t in 0..3000u32 {
+        let _ = tfeed(mut w, xs, 0)
+        let _ = tfeed(mut w, ys, 3)
+        let _ = tfeed(mut w, ps, 5)
+        w.step()
+        let xy = w.cat.known(K_ASSEMBLER, 0, 3)
+        if xy != NONE && w.mw[a2] != NONE && ((w.mia[a2] == xy && w.mib[a2] == 5) || (w.mia[a2] == 5 && w.mib[a2] == xy)) { right = true }
+        if t > 400 && w.mw[a1] != NONE && w.mia[a1] == w.mib[a1] { twins_after += 1 }
+    }
+    assert right
+    assert twins_after == 0
+}
+
+test "machines: one brick belt makes a Brick Wall" {
+    let w = tw(25)
+    let m = tplace(mut w, K_ASSEMBLER, 100, 100, DIR_E)
+    let src = tplace(mut w, K_BELT, 99, 100, DIR_E)
+    let brick = w.cat.by_key(sm_fnv("brick"))
+    let wall: u32 = NONE
+    for _ in 0..600 {
+        let _ = tfeed(mut w, src, brick)
+        w.step()
+        if w.mw[m] != NONE { wall = w.mw[m] }
+    }
+    assert wall != NONE
+    assert w.cat.item(wall).key == sm_fnv("brick_wall")
+}
+
+test "machines: two feeders and a late second one make no twins; bricks waiting on both sides do" {
+    let w = tw(26)
+    let m = tplace(mut w, K_ASSEMBLER, 100, 100, DIR_E)
+    let a = tplace(mut w, K_BELT, 99, 100, DIR_E)
+    let b = tplace(mut w, K_BELT, 100, 101, DIR_N)
+    let brick = w.cat.by_key(sm_fnv("brick"))
+    for _ in 0..1000 {
+        let _ = tfeed(mut w, a, brick)
+        w.step()
+    }
+    assert w.crafted_out == 0
+    assert w.mw[m] == NONE
+    assert sm_waiting(w, m)
+    // Bricks now wait on both feeders: twins are fine.
+    for _ in 0..300 {
+        let _ = tfeed(mut w, a, brick)
+        let _ = tfeed(mut w, b, brick)
+        w.step()
+    }
+    assert w.crafted_out > 0
+    // A splitter feeding from the side counts as a feeder too.
+    let v = tw(26)
+    let n = tplace(mut v, K_ASSEMBLER, 100, 100, DIR_E)
+    let c = tplace(mut v, K_BELT, 99, 100, DIR_E)
+    let _ = tplace(mut v, K_SPLITTER, 100, 101, DIR_E)
+    for _ in 0..1000 {
+        let _ = tfeed(mut v, c, brick)
+        v.step()
+    }
+    assert v.mw[n] == NONE
+    assert v.crafted_out == 0
+}
+
+test "property: a two-input machine holding two kinds is never idle" {
+    for seed in [51u32, 52, 53, 54] {
+        let w = tw(seed)
+        let r = SmRng { s: seed.to_u64() * 7 }
+        let belts: Vec<u32> = []
+        for _ in 0..60 {
+            let k: u32 = if r.below(3) == 0 { if r.below(2) == 0 { K_ASSEMBLER } else { K_VAT } } else { 1 + r.below(5).to_u32() }
+            let x = 60 + r.below(12)
+            let y = 60 + r.below(12)
+            let _ = w.place(k.to_i32(), x, y, r.below(4), false)
+            let b = w.at(x, y)
+            if b != NONE && sm_is_conv(w.k[b].to_u32()) { belts.push(b) }
+        }
+        let ready: Vec<u32> = []
+        for _ in 0..1500 {
+            for _ in 0..3 {
+                if belts.len() > 0 {
+                    let b = belts[r.below(belts.len().to_u32()).to_u64()]
+                    if w.k[b] != 0 { let _ = tfeed(mut w, b, r.below(8).to_u32()) }
+                }
+            }
+            ready.clear()
+            for i in 0..w.k.len() {
+                let k = w.k[i].to_u32()
+                if (k == K_ASSEMBLER || k == K_VAT) && w.ma[i] != NONE && w.mb[i] != NONE && w.mw[i] == NONE { ready.push(i.to_u32()) }
+            }
+            w.step()
+            for b in ready { assert w.mw[b] != NONE }
+            if r.below(50) == 0 { let _ = w.rotate(60 + r.below(12), 60 + r.below(12), -1) }
+        }
+    }
 }
 
 test "machines: single input, output buffer of two, then blocked" {

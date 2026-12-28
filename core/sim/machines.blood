@@ -12,37 +12,37 @@ pub fn World.boosted(w: World, b: u32) -> bool {
 }
 
 /// Building `t` takes `item` through its `edge`? Machines never take through their output side.
+/// A machine slot with no items has no kind: a two-input machine holding one kind always takes a
+/// different second one, and one holding two kinds can always run.
 pub fn sm_accept(mut w: World, t: u32, edge: u32, item: u32, mode: u32) -> bool {
     let k = w.k[t].to_u32()
     let doit = mode == OF_DO
     if sm_is_machine(k) {
         if edge == w.d[t].to_u32() { return false }
-        if w.ma[t] == NONE {
-            if doit {
-                w.ma[t] = item
-                w.man[t] = 1
-                w.ms[t] = w.tick
-            }
-            return true
-        }
         if item == w.ma[t] {
             if w.man[t] >= 2 { return false }
             if doit { w.man[t] += 1 }
             return true
         }
-        if sm_single(k) { return false }
-        if w.mb[t] == NONE {
-            if doit {
-                w.mb[t] = item
-                w.mbn[t] = 1
-            }
-            return true
-        }
-        if item == w.mb[t] && w.mbn[t] < 2 {
+        if item == w.mb[t] {
+            if w.mbn[t] >= 2 { return false }
             if doit { w.mbn[t] += 1 }
             return true
         }
-        return false
+        if w.ma[t] == NONE {
+            if doit {
+                if w.mb[t] == NONE { w.ms[t] = w.tick }
+                w.ma[t] = item
+                w.man[t] = 1
+            }
+            return true
+        }
+        if sm_single(k) || w.mb[t] != NONE { return false }
+        if doit {
+            w.mb[t] = item
+            w.mbn[t] = 1
+        }
+        return true
     }
     if k == K_DEPOT || k == K_RAIL {
         if doit {
@@ -139,44 +139,87 @@ priv fn sm_work(mut w: World, b: u32) {
     w.status[b] = if w.mw[b] == NONE { ST_IDLE } else if w.mp[b] >= w.mn[b] { ST_BLOCKED } else { ST_WORKING }
 }
 
-/// Starts a craft from the input slots when they allow one. Two-input machines craft (a, b), or
-/// (a, a) once only one kind has arrived for `SM_SOLO_TICKS` and two are waiting.
+/// Starts a craft from the input slots when they allow one. Two-input machines craft (a, b)
+/// whenever both slots hold something, and (a, a) only as `sm_solo_ok` allows.
 priv fn sm_start(mut w: World, b: u32) {
     let k = w.k[b].to_u32()
     let a = w.ma[b]
-    if a == NONE { return }
+    let bb = w.mb[b]
     let out: u32 = NONE
     if sm_single(k) {
-        if w.man[b] == 0 { return }
+        if a == NONE || w.man[b] == 0 { return }
         w.man[b] -= 1
         out = w.cat.craft(k, a, NONE)
         w.mia[b] = a
         w.mib[b] = NONE
+    } else if a != NONE && bb != NONE {
+        w.man[b] -= 1
+        w.mbn[b] -= 1
+        out = w.cat.craft(k, a, bb)
+        w.mia[b] = a
+        w.mib[b] = bb
     } else {
-        let bb = w.mb[b]
-        if w.man[b] >= 1 && w.mbn[b] >= 1 {
-            w.man[b] -= 1
-            w.mbn[b] -= 1
-            out = w.cat.craft(k, a, bb)
-            w.mia[b] = a
-            w.mib[b] = bb
-        } else if bb == NONE && w.man[b] >= 2 && w.tick >= w.ms[b] && w.tick - w.ms[b] >= SM_SOLO_TICKS {
-            w.man[b] -= 2
-            out = w.cat.craft(k, a, a)
-            w.mia[b] = a
-            w.mib[b] = a
-        } else {
-            return
-        }
+        let solo = if a != NONE { a } else { bb }
+        let n = if a != NONE { w.man[b] } else { w.mbn[b] }
+        if solo == NONE || n < 2 || w.tick < w.ms[b] || w.tick - w.ms[b] < SM_SOLO_TICKS || !sm_solo_ok(w, b, solo) { return }
+        if a != NONE { w.man[b] -= 2 } else { w.mbn[b] -= 2 }
+        out = w.cat.craft(k, solo, solo)
+        w.mia[b] = solo
+        w.mib[b] = solo
     }
-    if w.man[b] == 0 && w.mbn[b] == 0 {
-        w.ma[b] = NONE
-        w.mb[b] = NONE
-    }
+    let kinds_before = (if a != NONE { 1u32 } else { 0u32 }) + (if bb != NONE { 1u32 } else { 0u32 })
+    if w.man[b] == 0 { w.ma[b] = NONE }
+    if w.mbn[b] == 0 { w.mb[b] = NONE }
+    if kinds_before == 2 && (w.ma[b] == NONE) != (w.mb[b] == NONE) { w.ms[b] = w.tick }
     w.mw[b] = out
     w.mp[b] = 0
     let t = w.cat.ticks(k, out)
     w.mn[b] = std.num.clamp(t, 1, 60000).to_u16()
+}
+
+/// May two-input machine `b`, holding only `kind`, craft (kind, kind)? Yes with at most one
+/// feeder; with more, only when every feeder has an item of that same kind waiting at its edge
+/// (so a second ingredient that is merely late is waited for).
+priv fn sm_solo_ok(w: World, b: u32, kind: u32) -> bool {
+    let feeders: u32 = 0
+    let same: u32 = 0
+    for e in 0..4u32 {
+        if e == w.d[b].to_u32() { continue }
+        let n = w.next_to(b, e)
+        if n == NONE || !sm_outputs_to(w, n, sm_opp(e)) { continue }
+        feeders += 1
+        if sm_waiting_item(w, n, sm_opp(e)) == kind { same += 1 }
+    }
+    feeders <= 1 || same == feeders
+}
+
+/// Does building `n` put items out toward direction `toward`?
+pub fn sm_outputs_to(w: World, n: u32, toward: u32) -> bool {
+    let k = w.k[n].to_u32()
+    if k == K_EXTRACTOR || sm_is_machine(k) { return w.d[n].to_u32() == toward }
+    sm_feeds(w, n, toward)
+}
+
+/// The item building `n` has ready at its edge toward `toward`, or NONE.
+pub fn sm_waiting_item(w: World, n: u32, toward: u32) -> u32 {
+    let k = w.k[n].to_u32()
+    if k == K_EXTRACTOR || sm_is_machine(k) { return if w.mon[n] > 0 { w.mo0[n] } else { NONE } }
+    if !sm_is_conv(k) || w.ln[n] == 0 { return NONE }
+    let j = w.lb[n].to_u64()
+    if sm_is_router(k) {
+        // Undecided at the centre: it would take any free output, this one included.
+        let r = (w.pa[j] >> 6).to_u32()
+        if r == 0 { return if w.pp[j].to_u32() >= SM_GAP { w.pi[j] } else { NONE } }
+        if sm_route_dir(w.d[n].to_u32(), r) != toward { return NONE }
+    }
+    if w.pp[j] < w.le[n] { return NONE }
+    w.pi[j]
+}
+
+/// A two-input machine holding one kind and waiting for a second.
+pub fn sm_waiting(w: World, b: u32) -> bool {
+    let k = w.k[b].to_u32()
+    sm_is_machine(k) && !sm_single(k) && w.mw[b] == NONE && (w.ma[b] == NONE) != (w.mb[b] == NONE)
 }
 
 priv fn sm_burn(mut w: World, b: u32) {

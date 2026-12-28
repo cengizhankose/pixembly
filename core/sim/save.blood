@@ -280,9 +280,11 @@ priv fn sm_read_world(mut w: World, mut r: Reader) -> bool {
 
 priv fn sm_machine_ok(w: World, b: u32) -> bool {
     let k = w.k[b].to_u32()
-    if w.ma[b] == NONE && w.man[b] != 0 { return false }
+    // A slot has a kind exactly when it holds something, and the two kinds differ.
+    if (w.ma[b] == NONE) != (w.man[b] == 0) { return false }
+    if (w.mb[b] == NONE) != (w.mbn[b] == 0) { return false }
     if sm_single(k) && w.mb[b] != NONE { return false }
-    if w.mb[b] == NONE && w.mbn[b] != 0 { return false }
+    if w.ma[b] != NONE && w.ma[b] == w.mb[b] { return false }
     if w.mw[b] != NONE && w.mia[b] == NONE { return false }
     if w.mon[b] >= 1 && w.mo0[b] == NONE { return false }
     if w.mon[b] == 2 && w.mo1[b] == NONE { return false }

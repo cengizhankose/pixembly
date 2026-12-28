@@ -316,6 +316,11 @@ priv fn ec_q_exhibition(e: Economy, c: Catalog, mut out: std.bytes.Bytes) {
         if k > 0 { out.push_byte(',') }
         out.push_u64(e.exhibits[k].to_u64())
     }
+    out.push_str("],\"points\":[")
+    for k in 0..e.exhibits.len() {
+        if k > 0 { out.push_byte(',') }
+        out.push_u64(ec_exhibit_points(c, e.exhibits[k]))
+    }
     ec_key_u(mut out, "],\"score\":", ec_exhibit_score(e, c))
     ec_key_u(mut out, ",\"rival_scores\":[", ec_rival_score(e, 0))
     ec_key_u(mut out, ",", ec_rival_score(e, 1))

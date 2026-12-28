@@ -21,7 +21,6 @@ priv struct Bot {
     trials: u32
     built_value: u64
     used: u32
-    tried: Set<u64>
     invented_at: Vec<u64>
     file_patents: bool
     /// Ticks the bot wanted to build and could not pay.
@@ -36,7 +35,7 @@ priv struct Bot {
 
 priv fn bt_new(file: bool) -> Bot {
     Bot {
-        lines: [], busy: 1800, pending: NONE, pending_cost: 0, pending_trial: false, built_value: 0, used: 0, tried: Set.new()
+        lines: [], busy: 1800, pending: NONE, pending_cost: 0, pending_trial: false, built_value: 0, used: 0
         invented_at: [], file_patents: file, money_wait: Vec.filled(10, 0u64), log: [], charter_at: Vec.filled(10, 0u64)
         first_patent: 0, lost_to_rivals: 0, last_expand: 0, hall: false, trial_machines: 0, trials: 0
     }
@@ -170,29 +169,36 @@ priv fn bt_finish_build(mut b: Bot, mut e: Economy, c: Catalog) {
     b.pending = NONE
 }
 
-/// Tries the next recipe nobody has tried: inputs newest first; at the Exhibition (`high`) the big
-/// two-input machines first. Returns false when nothing is left to try or money is short.
-priv fn bt_experiment(mut b: Bot, mut e: Economy, mut c: Catalog, high: bool) -> bool {
-    let known: Vec<u32> = []
+/// Can the bot put `item` to use as a new invention of its own?
+priv fn bt_fresh(e: Economy, c: Catalog, item: u32) -> bool {
+    item < c.len() && !c.item(item).scrap && (ec_flag(e, item) & F_MADE) == 0 && ec_owner(e, item) == 0 && bt_tree_ok(e, c, item)
+}
+
+/// Tries the next recipe worth a trial, own parts newest first. Once the assembler is open the player
+/// fits two different parts of their own together (assembler, vat), simple second parts first: the
+/// engine lets one part take only two kinds of single-machine work, so reworking soon gives nothing.
+/// What the catalog already knows (`Catalog.known`: tried before, scrap, or something the player
+/// makes) is skipped. Returns false when nothing is left to try or money is short.
+priv fn bt_experiment(mut b: Bot, mut e: Economy, mut c: Catalog) -> bool {
+    let parts: Vec<u32> = []
     let n = e.inventions.len()
-    for k in 0..n { known.push(e.inventions[n - 1 - k]) }
-    for r in 0..RAW_COUNT { known.push(r) }
-    let machines = if high { [K_ASSEMBLER, K_VAT, K_LOOM, K_LATHE, K_PRESS, K_FURNACE] } else { [K_FURNACE, K_PRESS, K_LATHE, K_LOOM, K_ASSEMBLER, K_VAT] }
-    let span = std.num.min(known.len(), 12)
+    for k in 0..n { parts.push(e.inventions[n - 1 - k]) }
+    for r in 0..RAW_COUNT { parts.push(r) }
+    let machines = if e.unlocked(K_ASSEMBLER) { [K_ASSEMBLER, K_VAT, K_LOOM, K_LATHE, K_PRESS, K_FURNACE] } else { [K_FURNACE, K_PRESS, K_LATHE, K_LOOM, K_ASSEMBLER, K_VAT] }
+    let span = std.num.min(parts.len(), 16)
     for i in 0..span {
+        let a = parts[i]
         for m in machines {
             if !e.unlocked(m) { continue }
             let two = Catalog.inputs(m) == 2
-            for j in 0..(if two { span } else { 1 }) {
-                let a = known[i]
-                let bb = if two { known[j] } else { NONE }
-                let combo = (m.to_u64() << 48) | (std.num.min(a, bb).to_u64() << 24) | (if two { std.num.max(a, bb).to_u64() } else { 0xFFFFFF })
-                if b.tried.contains(combo) { continue }
-                b.tried.insert(combo)
+            for j in 0..(if two { n } else { 1 }) {
+                let bb = if two { e.inventions[j] } else { NONE }
+                if bb == a { continue }
+                let seen = c.known(m, a, bb)
+                if seen != NONE && !bt_fresh(e, c, seen) { continue }
                 let out = c.craft(m, a, bb)
                 ec_grow(mut e, c.len())
-                let fresh = out != NONE && out < c.len() && !c.item(out).scrap && (ec_flag(e, out) & F_MADE) == 0 && ec_owner(e, out) == 0 && bt_tree_ok(e, c, out)
-                return bt_trial(mut b, mut e, c, m, out, fresh)
+                return bt_trial(mut b, mut e, c, m, out, bt_fresh(e, c, out))
             }
         }
     }
@@ -242,7 +248,7 @@ priv fn bt_best_money_item(b: Bot, e: Economy, c: Catalog) -> u32 {
 }
 
 /// Five own patents with the most points.
-priv fn bt_fill_hall(mut e: Economy, c: Catalog) {
+priv fn bt_best_five(e: Economy, c: Catalog) -> Vec<u32> {
     let chosen: Vec<u32> = []
     for _ in 0..5 {
         let best = NONE
@@ -257,8 +263,20 @@ priv fn bt_fill_hall(mut e: Economy, c: Catalog) {
         }
         if best != NONE { chosen.push(best) }
     }
+    chosen
+}
+
+priv fn bt_fill_hall(mut e: Economy, c: Catalog) {
+    let chosen = bt_best_five(e, c)
     while e.exhibits.len() > 0 { let _ = ec_cmd_withdraw_exhibit(mut e, 0) }
     for i in chosen { let _ = e.exhibit(c, i) }
+}
+
+/// The five goods every finisher has made: the charter goals from the Works on.
+priv fn bt_plain_five(c: Catalog) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for id in ["locomotive", "power_loom", "steam_engine", "gearbox", "crate"] { v.push(c.by_key(Catalog.key_of(id))) }
+    v
 }
 
 priv fn bt_decide(mut b: Bot, mut e: Economy, mut c: Catalog) {
@@ -312,9 +330,11 @@ priv fn bt_decide(mut b: Bot, mut e: Economy, mut c: Catalog) {
         let _ = bt_build(mut b, mut e, c, goal)
         return
     }
+    // While a charter still wants patents, invent rather than expand.
     let open_patents = bt_patent_goal_open(e) || e.charter == 8
-    if open_patents && ec_patentable_count(e) == 0 {
-        if bt_experiment(mut b, mut e, mut c, e.charter == 8) { return }
+    if open_patents {
+        if ec_patentable_count(e) == 0 && bt_experiment(mut b, mut e, mut c) { return }
+        if ec_patentable_count(e) > 0 { return }
     }
     // Grow: whenever idle, another earning line if the purse allows, keeping a little for patents.
     let best = bt_best_money_item(b, e, c)
@@ -342,6 +362,10 @@ priv fn bt_tick(mut b: Bot, mut e: Economy, mut c: Catalog) {
     }
     while b.invented_at.len() < e.inventions.len() { b.invented_at.push(t) }
     if t % 100 == 0 { bt_decide(mut b, mut e, mut c) }
+    let minute = t / 1200
+    if t % 1200 == 0 && (minute == 30 || minute == 60 || minute == 90 || minute == 120 || minute == 240) {
+        b.log.push("${bt_clock(t)} exhibition: rivals ${ec_rival_score(e, 0)}/${ec_rival_score(e, 1)}/${ec_rival_score(e, 2)}, plain five ${ec_score_of(c, bt_plain_five(c))}, your best five ${ec_score_of(c, bt_best_five(e, c))}")
+    }
     // Read what happened.
     let n = e.events.len() / 6
     for k in 0..n {
@@ -368,15 +392,12 @@ priv fn bt_run(file: bool, ticks: u64) -> (Bot, Economy, Catalog) {
     let c = Catalog.new()
     let e = Economy.new(7)
     let b = bt_new(file)
-    for _ in 0..ticks {
-        bt_tick(mut b, mut e, mut c)
-        if e.charter == 9 { break }
-    }
+    for _ in 0..ticks { bt_tick(mut b, mut e, mut c) }
     (b, e, c)
 }
 
 test "balance: a reasonable player paces through all eight charters" {
-    let (b, e, _) = bt_run(true, 20 * 60 * 110)
+    let (b, e, _) = bt_run(true, 20 * 60 * 240)
     for line in b.log { let _ = dbg(line.clone()) }
     let m: fn(u64) -> u64 = { t => t / 1200 }
     dbg("charter minutes: ${m(b.charter_at[1])} ${m(b.charter_at[2])} ${m(b.charter_at[3])} ${m(b.charter_at[4])} ${m(b.charter_at[5])} ${m(b.charter_at[6])} ${m(b.charter_at[7])} ${m(b.charter_at[8])}")
@@ -392,4 +413,58 @@ test "balance: a player who neglects patents loses several races" {
     let (b, _, _) = bt_run(false, 20 * 60 * 45)
     dbg("careless player lost ${b.lost_to_rivals} of their inventions to rivals in 45 minutes")
     assert b.lost_to_rivals >= 3
+}
+
+/// The first `n` own inventions of tier 7 to 9 a player finds by fitting each of the big goods with
+/// other parts in turn.
+priv fn bt_fine_inventions(mut c: Catalog, n: u64) -> Vec<u32> {
+    let found: Vec<u32> = []
+    let curated = c.curated()
+    for b in RAW_COUNT..curated {
+        for id in ["power_loom", "locomotive", "steam_engine"] {
+            let a = c.by_key(Catalog.key_of(id))
+            for m in [K_ASSEMBLER, K_VAT] {
+                if b == a || found.len() >= n { continue }
+                let out = c.craft(m, a, b)
+                if out < curated || out >= c.len() || c.item(out).scrap { continue }
+                let t = c.item(out).tier
+                if t >= 7 && t <= 9 && !found.contains(out) { found.push(out) }
+            }
+        }
+    }
+    found
+}
+
+/// Best rival score at `minute`, with rivals holding a patent per six minutes as in a played game.
+priv fn bt_rivals_at(minute: u64) -> u64 {
+    let e = Economy.new(1)
+    e.tick = minute * 1200
+    for r in mut e.rivals { r.patents = std.num.min(minute / 6, 1_000_000).to_u32() }
+    ec_best_rival_score(e)
+}
+
+test "balance: plain goods win the early exhibition, just miss from the hour, fine inventions win" {
+    let c = Catalog.new()
+    let plain = bt_plain_five(c)
+    let fine = bt_fine_inventions(mut c, 5)
+    assert fine.len() == 5
+    let two: Vec<u32> = [plain[0], plain[1], plain[2], fine[0], fine[1]]
+    let three: Vec<u32> = [plain[0], plain[1], fine[0], fine[1], fine[2]]
+    for i in fine { dbg("${c.item(i).name}: tier ${c.item(i).tier}, ${ec_exhibit_points(c, i)} points") }
+    let p = ec_score_of(c, plain)
+    let s2 = ec_score_of(c, two)
+    let s3 = ec_score_of(c, three)
+    let s5 = ec_score_of(c, fine)
+    dbg("plain five $p, two swapped in $s2, three $s3, five inventions $s5")
+    for minute in [8u64, 30, 60, 70, 85, 100, 120, 240] { dbg("minute $minute: best rival ${bt_rivals_at(minute)}") }
+    // A very fast player wins with the plain goods.
+    assert p > bt_rivals_at(10) * 120 / 100
+    for minute in [70u64, 85, 100] {
+        let best = bt_rivals_at(minute)
+        assert p < best && p * 112 / 100 > best
+        assert s2 > best * 108 / 100 && s3 > best * 108 / 100
+    }
+    // The rivals flatten out below what five own inventions score: nobody is ever locked out.
+    let ceiling = bt_rivals_at(1_000_000)
+    assert ceiling < 1300 && s5 > ceiling
 }

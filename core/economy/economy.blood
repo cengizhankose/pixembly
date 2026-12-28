@@ -59,9 +59,13 @@ pub struct Economy {
     pub unlocks: u32
     /// Active charter 1..8, 9 = endless.
     pub charter: u32
+    /// Tick the active charter opened.
+    pub charter_at: u64
     pub goal_have: Vec<u32>
     /// Goal items of the active charter, resolved against the catalog (`NONE` for non-item goals).
     pub goal_item: Vec<u32>
+    /// Goal items of the next charter, likewise (rivals leave them alone).
+    pub next_goal: Vec<u32>
     pub goal_for: u32
     pub crates: Vec<u32>
     // Per catalog item.
@@ -115,7 +119,7 @@ pub fn Economy.new(seed: u32) -> Economy {
     let e = Economy {
         rng: ec_rng_seed(seed), tick: 0, money: START_MONEY, frac: 0
         unlocks: ec_bit(K_BELT) | ec_bit(K_EXTRACTOR) | ec_bit(K_FURNACE) | ec_bit(K_DEPOT)
-        charter: 1, goal_have: Vec.filled(3, 0u32), goal_item: Vec.filled(3, NONE), goal_for: 0
+        charter: 1, charter_at: 0, goal_have: Vec.filled(3, 0u32), goal_item: Vec.filled(3, NONE), next_goal: Vec.filled(3, NONE), goal_for: 0
         crates: Vec.filled(KIND_COUNT.to_u64(), 0u32)
         flags: [], owner: [], stock: [], demand: [], earned: [], shown_at: [], fam: Vec.filled(256, DEMAND_FULL)
         inventions: [], invented_at: [], own: [], max_tier: 0, rivals: [], contracts: [], exhibits: [], won: false, jury_at: 0
@@ -273,7 +277,7 @@ pub fn Economy.cost(kind: u32) -> u64 {
         7 => 30
         8 => 45
         9 => 60
-        10 => 80
+        10 => 100
         11 => 600
         12 => 900
         13 => 20

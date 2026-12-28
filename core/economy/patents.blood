@@ -42,11 +42,12 @@ pub fn ec_patentable_count(e: Economy) -> u64 {
     n
 }
 
-/// Filing fee.
+/// Filing fee. The surcharge (100 per tier up to tier 3) makes the first patents compete with new
+/// lines for money through the Works and fades into the tier-squared part later on.
 pub fn ec_patent_fee(c: Catalog, item: u32) -> u64 {
     if item >= c.len() { return 0 }
     let t = std.num.min(c.item(item).tier, 1000).to_u64()
-    40 + 25 * t * t + 10 * ec_value(c, item)
+    40 + 100 * std.num.min(t, 3) + 25 * t * t + 10 * ec_value(c, item)
 }
 
 /// Buying a rival's licence costs three filing fees.

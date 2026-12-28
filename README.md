@@ -9,16 +9,23 @@ audio files.
 
 ## Run it
 
-Needs [Bun](https://bun.sh), Blood 0.0.25, and Clang plus `wasm-ld` from LLVM 22 (`brew install llvm@22 lld@22`).
+Needs [Bun](https://bun.sh). The compiled `web/public/pixembly.wasm` is in the repo.
 
 ```sh
-tools/build.sh              # core/ -> web/public/pixembly.wasm
 cd web && bun install
-bun run dev                 # http://127.0.0.1:5180
-bun run build               # static site in web/dist, runs from any folder
+bun run build && bun run play    # http://127.0.0.1:5181
 ```
 
-Blood is pre-alpha: other versions may not compile this code.
+`web/dist` is a static site and runs from any folder or web server. `bun run dev` starts the development server.
+
+## Change the rules
+
+`core/` needs Blood 0.0.25 plus Clang and `wasm-ld` from LLVM 22 (`brew install llvm@22 lld@22`). Blood is
+pre-alpha: other versions may not compile this code.
+
+```sh
+tools/build.sh                   # core/ -> web/public/pixembly.wasm
+```
 
 ## Test it
 
@@ -28,7 +35,8 @@ Blood is pre-alpha: other versions may not compile this code.
 bun tools/playtest/core-run.ts 1,2,3       # a bot plays whole games on the bare Wasm core
 ```
 
-`tools/playtest/` also drives a real Chrome over the DevTools protocol.
+`tools/playtest/logan.sh` runs the same bot with real mouse and keyboard events in Chrome on another Mac:
+`screen-run.ts` (a whole game), `tour.ts` (every panel, three screen sizes), `online.ts` (two players trade).
 
 ## Map
 

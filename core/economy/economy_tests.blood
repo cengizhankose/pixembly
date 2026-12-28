@@ -230,11 +230,11 @@ test "patent: fee, +50% price, event, and every refusal" {
     e.produced(c, plate)
     let _ = e.command(mut c, 30, -1_000_000, 0, 0, 0)
     assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == ERR_MONEY
-    let _ = e.command(mut c, 30, 400, 0, 0, 0)
+    let _ = e.command(mut c, 30, 1000, 0, 0, 0)
     let base = ec_net_milli(e, c, plate, false)
     let fee = ec_patent_fee(c, plate)
     assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == fee.to_i32()
-    assert e.money() == 400 - fee && ec_owner(e, plate) == 1
+    assert e.money() == 1000 - fee && ec_owner(e, plate) == 1
     assert et_last(e, EV_PATENTED, 1) == plate.to_i32()
     assert ec_net_milli(e, c, plate, false) == base * 150 / 100
     assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) == ERR_ALREADY
@@ -306,15 +306,62 @@ test "a player who waits loses the race and pays the rival" {
     assert e.command(mut c, 20, copper.to_i32(), 0, 0, 0) == ERR_FORBIDDEN
 }
 
-test "rivals never chase what the active charter requires, and pay royalties on your patents" {
+test "rivals leave the goals of this charter and the next alone until a charter is ten minutes open" {
     let c = Catalog.new()
     let e = Economy.new(1)
     let ingot = et_ix(c, "iron_ingot")
+    let plate = et_ix(c, "iron_plate")
+    let rod = et_ix(c, "iron_rod")
     et_steps(mut e, mut c, 20 * 120)
-    for r in e.rivals { assert r.target != ingot }
+    for r in e.rivals { assert r.target != ingot && r.target != plate && r.target != rod }
+    assert ec_sheltered(e, ingot) && ec_sheltered(e, plate) && !ec_sheltered(e, et_ix(c, "cloth"))
+    et_steps(mut e, mut c, GOAL_SHELTER)
+    assert !ec_sheltered(e, ingot) && ec_sheltered(e, plate)
+    et_deliver(mut e, c, ingot, 10)
+    et_steps(mut e, mut c, 1)
+    assert e.charter == 2 && e.charter_at == e.tick
+    assert ec_sheltered(e, plate) && ec_sheltered(e, et_ix(c, "cloth"))
+    et_steps(mut e, mut c, GOAL_SHELTER)
+    assert !ec_sheltered(e, plate) && !ec_sheltered(e, ingot)
+}
+
+test "the bold rival waits for the power loom until its charter has been open ten minutes" {
+    let c = Catalog.new()
+    let e = Economy.new(2)
+    e.unlock_all()
+    e.produced(c, et_ix(c, "steam_engine"))
+    let loom = et_ix(c, "power_loom")
+    e.charter = 5
+    et_steps(mut e, mut c, 1)
+    // Charter 5: the loom is the next charter's goal. Pemberton reaches for the highest tier, and
+    // without the shelter he would take it first.
+    for _ in 0..20 * 60 * 30 {
+        e.step(mut c)
+        for r in e.rivals { assert r.target != loom }
+    }
+    assert ec_owner(e, loom) == 0
+    e.charter = 6
+    e.charter_at = e.tick
+    for _ in 0..GOAL_SHELTER {
+        e.step(mut c)
+        for r in e.rivals { assert r.target != loom }
+    }
+    // Ten minutes on and still not made: fair game.
+    let chased = false
+    for _ in 0..20 * 60 * 10 {
+        e.step(mut c)
+        for r in e.rivals { if r.target == loom { chased = true } }
+    }
+    assert chased
+}
+
+test "rivals pay royalties on your patents" {
+    let c = Catalog.new()
+    let e = Economy.new(1)
     let plate = et_ix(c, "iron_plate")
     e.produced(c, plate)
-    let _ = e.command(mut c, 20, plate.to_i32(), 0, 0, 0)
+    et_rich(mut e, mut c)
+    assert e.command(mut c, 20, plate.to_i32(), 0, 0, 0) > 0
     let before = e.royalties_in
     et_steps(mut e, mut c, 20 * 60)
     assert e.royalties_in > before
@@ -431,6 +478,12 @@ test "the jury: refused until ready, lost, then won after the wait with better e
     let out = std.bytes.Bytes.new()
     e.query(c, 26, 0, mut out)
     assert et_json_ok(out)
+    let points: str = "\"points\":["
+    for k in 0..5u64 {
+        if k > 0 { points.push(",") }
+        points.push("${ec_exhibit_points(c, ranked[k])}")
+    }
+    assert (out.to_str() ?? "").contains(points)
     assert ec_exhibit_score(e, c) > ec_best_rival_score(e)
     assert e.command(mut c, 26, 0, 0, 0, 0) == 1
     assert e.won && e.charter == 9
@@ -644,6 +697,42 @@ test "save round trip is exact" {
     e.write(mut a2)
     g.write(mut b2)
     assert a2.view_of() == b2.view_of()
+}
+
+test "a version 2 save loads with its charter counted as just opened; other versions are refused" {
+    let c = Catalog.new()
+    let e = Economy.new(4)
+    et_steps(mut e, mut c, 20 * 60 * 3)
+    et_deliver(mut e, c, et_ix(c, "iron_ingot"), 10)
+    et_steps(mut e, mut c, 20 * 60)
+    assert e.charter == 2 && e.charter_at > 0 && e.charter_at < e.tick
+    let a = std.bytes.Bytes.new()
+    e.write(mut a)
+    let r = Reader.new(a.view_of().to_vec())
+    let .Some(same) = Economy.read(mut r) else {
+        assert false
+        return
+    }
+    assert same.charter_at == e.charter_at
+    // Version 2 had no charter tick after the charter number (byte 44).
+    let full = a.view_of()
+    let old: Vec<u8> = []
+    for k in 0..full.len() {
+        if k < 44 || k >= 52 { old.push(full[k]) }
+    }
+    old[4] = 2
+    let r2 = Reader.new(move old)
+    let .Some(f) = Economy.read(mut r2) else {
+        assert false
+        return
+    }
+    assert f.charter == 2 && f.charter_at == e.tick && f.money() == e.money()
+    for v in [1u8, 4] {
+        let bad = full.to_vec()
+        bad[4] = v
+        let r3 = Reader.new(move bad)
+        assert Economy.read(mut r3).is_none()
+    }
 }
 
 test "a damaged save is refused, never trusted, never a trap" {

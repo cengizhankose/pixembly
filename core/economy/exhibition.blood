@@ -29,18 +29,18 @@ pub fn ec_exhibit_points(c: Catalog, item: u32) -> u64 {
     25 * std.num.min(c.item(item).tier, 1000).to_u64() + 3 * ec_isqrt(ec_value(c, item))
 }
 
-/// Your score: the exhibits' points, plus 8% for each family beyond the first.
-pub fn ec_exhibit_score(e: Economy, c: Catalog) -> u64 {
+/// Score of a set of exhibits: their points, plus 8% for each family beyond the first.
+pub fn ec_score_of(c: Catalog, items: [u32]) -> u64 {
     let sum: u64 = 0
     let families: u64 = 0
-    for k in 0..e.exhibits.len() {
-        let item = e.exhibits[k]
+    for k in 0..items.len() {
+        let item = items[k]
         sum += ec_exhibit_points(c, item)
         if item >= c.len() { continue }
         let f = c.item(item).family
         let seen = false
         for j in 0..k {
-            let o = e.exhibits[j]
+            let o = items[j]
             if o < c.len() && c.item(o).family == f { seen = true }
         }
         if !seen { families += 1 }
@@ -48,6 +48,9 @@ pub fn ec_exhibit_score(e: Economy, c: Catalog) -> u64 {
     if families == 0 { return sum }
     sum * (100 + 8 * (families - 1)) / 100
 }
+
+/// Your score: what the jury makes of the hall.
+pub fn ec_exhibit_score(e: Economy, c: Catalog) -> u64 { ec_score_of(c, e.exhibits) }
 
 /// Would the hall take this item: your own patent, not shown yet, while a slot is free.
 pub fn Economy.would_exhibit(e: Economy, c: Catalog, item: u32) -> bool {

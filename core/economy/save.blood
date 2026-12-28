@@ -2,7 +2,8 @@
 namespace pix
 
 pub const EC_MAGIC: u32 = 0x4345_5850
-pub const EC_SAVE_VERSION: u32 = 2
+/// Version 3 added the tick the active charter opened; version 2 saves still load.
+pub const EC_SAVE_VERSION: u32 = 3
 
 pub fn Economy.write(e: Economy, mut out: std.bytes.Bytes) {
     out.push_u32_le(EC_MAGIC)
@@ -13,6 +14,7 @@ pub fn Economy.write(e: Economy, mut out: std.bytes.Bytes) {
     out.push_u64_le(e.frac)
     out.push_u32_le(e.unlocks)
     out.push_u32_le(e.charter)
+    out.push_u64_le(e.charter_at)
     for x in e.goal_have { out.push_u32_le(x) }
     for x in e.crates { out.push_u32_le(x) }
     out.push_u32_le(e.flags.len().to_u32())
@@ -83,7 +85,9 @@ priv fn ec_read_list(mut r: Reader, n: u64, max: u64) -> Option<Vec<u32>> {
 }
 
 pub fn Economy.read(mut r: Reader) -> Option<Economy> {
-    if r.u32() != EC_MAGIC || r.u32() != EC_SAVE_VERSION { return .None }
+    if r.u32() != EC_MAGIC { return .None }
+    let version = r.u32()
+    if version != 2 && version != EC_SAVE_VERSION { return .None }
     let e = Economy.new(0)
     e.rng = r.u32()
     if e.rng == 0 { e.rng = 1 }
@@ -93,6 +97,8 @@ pub fn Economy.read(mut r: Reader) -> Option<Economy> {
     e.unlocks = r.u32()
     e.charter = r.u32()
     if e.charter < 1 || e.charter > 9 { return .None }
+    // A version 2 game counts its charter as opened when it was loaded.
+    e.charter_at = if version == 2 { e.tick } else { std.num.min(r.u64(), e.tick) }
     for g in 0..3u64 { e.goal_have[g] = std.num.min(r.u32(), 1_000_000) }
     for k in 0..KIND_COUNT.to_u64() { e.crates[k] = std.num.min(r.u32(), 1_000_000) }
     let n = r.count(26)

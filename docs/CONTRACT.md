@@ -132,7 +132,7 @@ there, -7 not allowed, -8 already done, -9 missing item, -10 bad argument.
 | 23 charter | `{n,title,text,goals:[{label,item,have,need}],unlocks:[kind]}` |
 | 24 contracts | `[{slot,customer,item,need,have,pay,accepted,expires}]` |
 | 25 rivals | `[{id,name,firm,color,patents,score,target,progress}]` (percent) |
-| 26 exhibition | `{exhibits:[item],score,rival_scores:[3],ready,won,retry_in}` (ticks) |
+| 26 exhibition | `{exhibits:[item],points:[n],score,rival_scores:[3],ready,won,retry_in}`; `points` has one number per exhibit, same order (25 per tier plus 3 x sqrt(value)); `score` adds 8% per family beyond the first; `retry_in` in ticks |
 | 27 stats | `{played_ticks,earned,royalties,delivered,best_item,series:[..]}` |
 
 ### Events (`type, a, b, c, d, e`)

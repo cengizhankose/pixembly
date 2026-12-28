@@ -1,6 +1,5 @@
 node_modules/
 dist/
 .DS_Store
-web/public/pixembly.wasm
 server/*.sqlite*
 .playtest/

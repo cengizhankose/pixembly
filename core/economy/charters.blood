@@ -98,14 +98,30 @@ pub fn ec_charter_bonus(n: u32) -> u64 {
     }
 }
 
-/// Looks the active charter's goal items up in the catalog once per charter.
+/// Looks the goal items of the active and the next charter up in the catalog once per charter.
 pub fn ec_resolve_goals(mut e: Economy, c: Catalog) {
     if e.goal_for == e.charter { return }
     for g in 0..3u32 {
         let (kind, id, _) = ec_goal(e.charter, g)
         e.goal_item[g.to_u64()] = if kind == GOAL_ITEM { c.by_key(Catalog.key_of(id)) } else { NONE }
+        let (next_kind, next_id, _) = ec_goal(e.charter + 1, g)
+        e.next_goal[g.to_u64()] = if next_kind == GOAL_ITEM { c.by_key(Catalog.key_of(next_id)) } else { NONE }
     }
     e.goal_for = e.charter
+}
+
+/// Ticks a charter stays open before rivals may patent what it asks for.
+pub const GOAL_SHELTER: u64 = 20 * 60 * 10
+
+/// Rivals leave a goal item alone from the charter before the one that needs it until that charter
+/// has been open for ten minutes, so nobody files the Power Loom just before you are asked for it.
+pub fn ec_sheltered(e: Economy, item: u32) -> bool {
+    if item == NONE { return false }
+    for g in 0..3u64 {
+        if e.next_goal[g] == item { return true }
+        if e.goal_item[g] == item && e.tick < e.charter_at + GOAL_SHELTER { return true }
+    }
+    false
 }
 
 /// Have/need of goal g of the active charter.
@@ -164,6 +180,7 @@ pub fn ec_charter_finish(mut e: Economy, c: Catalog) {
     e.money = e.money.saturating_add(ec_charter_bonus(n))
     e.emit(EV_CHARTER, n.to_i32(), 0, 0, 0, 0)
     e.charter = n + 1
+    e.charter_at = e.tick
     for g in 0..3u64 { e.goal_have[g] = 0 }
     ec_resolve_goals(mut e, c)
 }

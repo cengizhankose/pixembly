@@ -50,20 +50,37 @@ pub fn ec_rival_seconds(e: Economy, r: u32) -> u32 {
 
 pub fn ec_rival_rate(e: Economy, r: u32) -> u32 { 10000 / ec_rival_seconds(e, r) + 1 }
 
-/// Exhibition score of a rival: grows slowly with time and with their patents.
+/// Rival momentum at which a rival's exhibition score is halfway from its start to its ceiling.
+pub const RIVAL_SCORE_HALF: u64 = 300
+
+/// The highest exhibition score a rival ever approaches; whoever shows finer inventions beats it.
+pub fn ec_rival_ceiling(r: u32) -> u64 {
+    match r {
+        0 => 1150
+        1 => 1300
+        _ => 1230
+    }
+}
+
+/// Exhibition score of a rival. Momentum grows with the clock and with their patents, and the score
+/// closes in on the rival's ceiling without ever reaching it: early on five plain goods win, from
+/// about the hour they fall just short, and own inventions of tier 7 and up always win in the end.
 pub fn ec_rival_score(e: Economy, r: u32) -> u64 {
-    let minutes = e.tick / 1200
-    let base: u64 = match r {
+    let minutes = std.num.min(e.tick / 1200, 1_000_000)
+    let ri = std.num.min(r, 2)
+    let start: u64 = match ri {
         0 => 170
         1 => 120
         _ => 150
     }
-    let slope: u64 = match r {
+    let slope: u64 = match ri {
         0 => 12
         1 => 16
         _ => 14
     }
-    base + slope * minutes + 10 * e.rivals[std.num.min(r, 2).to_u64()].patents.to_u64()
+    let momentum = slope * minutes + 10 * std.num.min(e.rivals[ri.to_u64()].patents, 1_000_000).to_u64()
+    let top = ec_rival_ceiling(ri)
+    start + (top - start) * momentum / (momentum + RIVAL_SCORE_HALF)
 }
 
 pub fn ec_best_rival_score(e: Economy) -> u64 {
@@ -77,16 +94,12 @@ priv fn ec_targeted(e: Economy, item: u32, except: u32) -> bool {
     false
 }
 
-pub fn ec_is_goal(e: Economy, item: u32) -> bool {
-    e.goal_item[0] == item || e.goal_item[1] == item || e.goal_item[2] == item
-}
-
 /// Your unpatented inventions at least `min_age` ticks old, oldest first.
 priv fn ec_pick_yours(e: Economy, r: u32, min_age: u64) -> u32 {
     for k in 0..e.inventions.len() {
         let i = e.inventions[k]
         if e.tick < e.invented_at[k] + min_age { break }
-        if ec_owner(e, i) == 0 && !ec_targeted(e, i, r) && !ec_is_goal(e, i) { return i }
+        if ec_owner(e, i) == 0 && !ec_targeted(e, i, r) && !ec_sheltered(e, i) { return i }
     }
     NONE
 }
@@ -109,7 +122,7 @@ priv fn ec_pick_ahead(e: Economy, c: Catalog, r: u32, highest: bool) -> u32 {
         if it.scrap || it.machine == 0 || i == Catalog.scrap() { continue }
         if (ec_flag(e, i) & F_MADE) != 0 || ec_owner(e, i) != 0 { continue }
         if it.tier > e.max_tier + 1 || !e.unlocked(it.machine) { continue }
-        if ec_targeted(e, i, r) || ec_is_goal(e, i) { continue }
+        if ec_targeted(e, i, r) || ec_sheltered(e, i) { continue }
         if !highest { return i }
         if best == NONE || it.tier > best_tier {
             best = i
@@ -165,7 +178,7 @@ pub fn ec_rivals_second(mut e: Economy, c: Catalog) {
             e.emit(EV_RIVAL_PROGRESS, (r + 2).to_i32(), pick.to_i32(), 0, 0, 0)
             continue
         }
-        if target >= c.len() || ec_owner(e, target) != 0 || ec_is_goal(e, target) {
+        if target >= c.len() || ec_owner(e, target) != 0 || ec_sheltered(e, target) {
             ec_rival_drop(mut e, r)
             continue
         }

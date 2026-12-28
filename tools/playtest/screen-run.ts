@@ -73,6 +73,7 @@ const hands: Hands = {
       if (b?.kind === kind) return 0;
       const code = await core<number>(`check(${kind}, ${x}, ${y}, ${dir})`);
       console.log(`missed click: kind ${kind} at ${x},${y}, screen ${Math.round(p.x)},${Math.round(p.y)} over ${under}, check ${code}`);
+      console.log(await tab.eval<string>(`JSON.stringify({ events: window.pixEvents.slice(-14), state: (({ tool, dir, panel, hover, notes, paused, victory }) => ({ tool, dir, panel, hover, notes, paused, victory }))(${G}) })`));
       await shot(`missed-${kind}`);
       if (code < 0) return code;
       await Bun.sleep(400);
@@ -115,9 +116,9 @@ const hands: Hands = {
   contracts: () => core('query(24)'),
   exhibition: () => core('query(26)'),
   building: (x, y) => core(`buildingAt(${x}, ${y})`),
-  log(line) {
+  async log(line) {
     console.log(line);
-    void shot(line.slice(0, 24).replace(/[^a-z0-9]+/gi, '-').toLowerCase());
+    await shot(line.slice(0, 24).replace(/[^a-z0-9]+/gi, '-').toLowerCase());
   },
 };
 
@@ -130,6 +131,11 @@ if ((await tab.eval<string | null>(`${G}.panel`)) === 'confirmNew') await tab.cl
 await tab.until(`${G}.screen === 'game' && ${G}.hud`);
 await Bun.sleep(1500);
 await shot('first-minute');
+await tab.eval(`(() => {
+  window.pixEvents = [];
+  for (const n of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'pointermove', 'keydown', 'blur', 'focus'])
+    addEventListener(n, (e) => { window.pixEvents.push([Math.round(performance.now()), n, e.key ?? e.button ?? '', e.target?.tagName ?? 'window', Math.round(e.clientX ?? 0), Math.round(e.clientY ?? 0)].join(' ')); if (window.pixEvents.length > 60) window.pixEvents.shift(); }, true);
+})()`);
 await tab.key('.');
 await tab.key('.');
 console.log('speed', await tab.eval(`${G}.speed`), 'gpu fps', await tab.fps(3));

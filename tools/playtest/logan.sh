@@ -17,7 +17,7 @@ rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/tools/playtest" "$host:$remot
 status=0
 ssh -o BatchMode=yes "$host" "
   export PATH=/opt/homebrew/bin:\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH
-  cd $remote && rm -rf /tmp/pixembly-$name
+  cd $remote && rm -rf /tmp/pixembly-$name && mkdir -p /tmp/pixembly-$name
   chrome-agent ensure
   curl -sf http://127.0.0.1:5181/ >/dev/null || (nohup python3 -m http.server 5181 --bind 127.0.0.1 --directory web/dist >/tmp/pixembly-serve.log 2>&1 &)
   sleep 1

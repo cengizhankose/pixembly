@@ -24,7 +24,7 @@ export interface Hands {
   contracts(): Promise<Contract[]>;
   exhibition(): Promise<Exhibition>;
   building(x: number, y: number): Promise<BuildingInfo | null>;
-  log(line: string): void;
+  log(line: string): Promise<void>;
 }
 
 const RAW = ['Iron Ore', 'Copper Ore', 'Coal', 'Stone', 'Log', 'Cotton', 'Sand', 'Clay'];
@@ -137,7 +137,7 @@ export class Bot {
       if (this.milestones.at(-1)?.charter !== c.n) {
         const m = { charter: c.n, minute: Math.round(h.tick / 120) / 10, money: Math.round(h.money), patents: h.patents };
         this.milestones.push(m);
-        this.hands.log(`charter ${c.n} "${c.title}" at minute ${m.minute}, money ${m.money}, patents ${m.patents}`);
+        await this.hands.log(`charter ${c.n} "${c.title}" at minute ${m.minute}, money ${m.money}, patents ${m.patents}`);
       }
       if (c.n >= 8) await this.exhibit();
       else await this.work(c);
@@ -196,7 +196,7 @@ export class Bot {
       const r = await this.hands.place(p.kind, p.x, p.y, p.dir);
       if (r < 0) throw new Stuck(`place kind ${p.kind} at ${p.x},${p.y} for ${name}: error ${r}`);
     }
-    this.hands.log(`built ${name}: ${parts.length} parts, ${total} coins`);
+    await this.hands.log(`built ${name}: ${parts.length} parts, ${total} coins`);
   }
 
   /** Free rectangles, nearest to the deposits the item needs. */

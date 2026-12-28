@@ -30,7 +30,9 @@ for (const seed of seeds) {
     contracts: async () => core.query(Query.contracts),
     exhibition: async () => core.query(Query.exhibition),
     building: async (x, y) => core.buildingAt(x, y),
-    log: (l) => verbose && console.log(`  ${l}`),
+    log: async (l) => {
+      if (verbose) console.log(`  ${l}`);
+    },
   };
   const bot = new Bot(hands);
   try {

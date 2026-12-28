@@ -22,6 +22,7 @@ export class Tab {
   private constructor(
     private readonly ws: WebSocket,
     readonly id: string,
+    private readonly metrics: Params,
   ) {
     ws.onmessage = (m) => this.receive(JSON.parse(String(m.data)) as Reply);
   }
@@ -34,9 +35,9 @@ export class Tab {
       ws.onopen = () => ok();
       ws.onerror = () => no(new Error('DevTools socket failed'));
     });
-    const tab = new Tab(ws, info.id);
+    const tab = new Tab(ws, info.id, { width, height, deviceScaleFactor: 1, mobile });
     await Promise.all(['Page.enable', 'Runtime.enable', 'Log.enable'].map((m) => tab.send(m)));
-    await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+    await tab.send('Emulation.setDeviceMetricsOverride', tab.metrics);
     // Keeps requestAnimationFrame running while the display is locked or the window is covered.
     await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await tab.send('Page.bringToFront');
@@ -147,8 +148,13 @@ export class Tab {
     await this.click(box.x, box.y);
   }
 
+  /**
+   * Never run this next to input: while Chrome captures on a retina display it scales mouse positions
+   * by two, and keeps doing so until the metrics are set again.
+   */
   async shot(path: string): Promise<void> {
     const r = (await this.send('Page.captureScreenshot', { format: 'png' })) as { data: string };
+    await this.send('Emulation.setDeviceMetricsOverride', this.metrics);
     await Bun.write(path, Buffer.from(r.data, 'base64'));
   }
 

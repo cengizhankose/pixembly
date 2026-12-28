@@ -1,0 +1,27 @@
+#!/bin/sh
+# Copies the built game to logan, serves it there on 127.0.0.1:5181, runs a playtest script in logan's
+# agent Chrome, and brings the pictures back to .playtest/. Nothing opens on this Mac.
+#   tools/playtest/logan.sh screen-run.ts [last charter]
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+host=${PLAYTEST_HOST:-logan-macbook-pro}
+script=${1:?script name}
+last=${2:-9}
+name=$(basename "$script" .ts)
+remote=dev/pixembly-playtest
+ssh -o BatchMode=yes "$host" "mkdir -p $remote/web/src $remote/tools"
+rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/web/dist" "$host:$remote/web/"
+rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/web/src/core" "$host:$remote/web/src/"
+rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/tools/playtest" "$host:$remote/tools/"
+status=0
+ssh -o BatchMode=yes "$host" "
+  export PATH=/opt/homebrew/bin:\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH
+  cd $remote && rm -rf /tmp/pixembly-$name
+  chrome-agent ensure
+  curl -sf http://127.0.0.1:5181/ >/dev/null || (nohup python3 -m http.server 5181 --bind 127.0.0.1 --directory web/dist >/tmp/pixembly-serve.log 2>&1 &)
+  sleep 1
+  bun tools/playtest/$script 'http://127.0.0.1:5181/?test' /tmp/pixembly-$name $last
+" || status=$?
+mkdir -p "$root/.playtest"
+rsync -a --delete -e 'ssh -o BatchMode=yes' "$host:/tmp/pixembly-$name/" "$root/.playtest/$name/" || true
+exit $status

@@ -41,6 +41,7 @@ export const Op = {
   acceptContract: 24,
   declineContract: 25,
   judge: 26,
+  withdrawExhibit: 27,
   grant: 30,
   withdraw: 31,
   deposit: 32,
@@ -82,6 +83,7 @@ export const Ev = {
   rivalProgress: 13,
   rotated: 14,
   juryLost: 15,
+  investor: 16,
 } as const;
 
 export const ERRORS: Record<number, string> = {

@@ -108,7 +108,7 @@ progress 0..1, 6 income per minute, 7 royalties per minute, 8 warehouse units, 9
 | 20 patent | item | 21 license: item (buy from a rival) |
 | 22 keep | item, 0/1 | 23 sell: item, count or -1 |
 | 24 accept contract | slot | 25 decline contract: slot |
-| 26 judge | | Calls the exhibition jury when the hall is full |
+| 26 judge | | 27 withdraw exhibit: slot. Jury needs five exhibits |
 | 30 grant | amount (may be negative; never below 0 money) | 31 withdraw: item, n (warehouse -> trade) |
 | 32 deposit | item, n (trade -> warehouse) | 33 learn: machine, a, b -> item index, without an invention |
 | 34 crate add | kind, n | 35 crate take: kind, n |
@@ -140,7 +140,8 @@ there, -7 not allowed, -8 already done, -9 missing item, -10 bad argument.
 1 built kind,x,y · 2 removed kind,x,y · 3 produced item,x,y · 4 invention item,x,y · 5 patented item ·
 6 rival patent rival,item · 7 charter done n · 8 contract new slot · 9 contract done slot,pay ·
 10 contract expired slot · 11 sold item,amount · 12 won score · 13 rival progress rival,item,percent ·
-14 rotated x,y · 15 lost jury score,best rival score.
+14 rotated x,y · 15 lost jury score,best rival score ·
+16 investor grant amount.
 
 ## Budgets
 

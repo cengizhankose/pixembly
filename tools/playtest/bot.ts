@@ -65,8 +65,6 @@ const RECIPES: Record<string, Recipe> = {
 };
 /** Built in this order when a charter asks for more patents than its goods bring. */
 const EXTRAS = ['Copper Plate', 'Copper Wire', 'Brick', 'Charcoal', 'Coke', 'Crankshaft', 'Electromagnet', 'Garment', 'Sail', 'Spinning Jenny', 'Boiler'];
-/** Lines that already run when the hall opens. */
-const SHOWPIECES = ['Locomotive', 'Power Loom', 'Steam Engine', 'Gearbox', 'Crate'];
 
 interface Part {
   kind: Kind;
@@ -217,15 +215,16 @@ export class Bot {
     for (let y = 4; y < MAP_H - rows - 4; y++) {
       for (let x = 8; x < MAP_W - w - 4; x++) {
         const d = Math.abs(x - 4 - cx) + Math.abs(y + rows / 2 - cy);
-        if (d < 60) spots.push([d, x, y]);
+        if (d < 80) spots.push([d, x, y]);
       }
     }
     spots.sort((a, b) => a[0] - b[0]);
-    let tried = 0;
+    const tried: [number, number][] = [];
     for (const [, x, y] of spots) {
-      if (tried >= 60) return;
+      if (tried.length >= 80) return;
+      if (tried.some(([u, v]) => Math.abs(u - x) + Math.abs(v - y) < 3)) continue;
       if (!this.clear(x - 3, y - 1, w + 4, rows + 2, false)) continue;
-      tried++;
+      tried.push([x, y]);
       yield [x, y];
     }
   }
@@ -314,12 +313,21 @@ export class Bot {
       parts: [{ kind: Kind.belt, x: tx, y: ty, dir: into }],
     };
     const buckets: Node[][] = [];
+    const best = new Map<number, number>();
+    const idOf = (x: number, y: number, dir: Dir, straight: boolean) => (this.at(x, y) * 4 + dir) * 2 + (straight ? 1 : 0);
+    /** Whether a way of this cost is worth following; keeps the queue small. */
+    const better = (x: number, y: number, dir: Dir, straight: boolean, cost: number): boolean => {
+      const id = idOf(x, y, dir, straight);
+      if (cost >= limit || (best.get(id) ?? Infinity) <= cost) return false;
+      best.set(id, cost);
+      return true;
+    };
     const push = (n: Node) => (buckets[n.cost] ??= []).push(n);
-    const seen = new Set<number>();
     const onPath = (n: Node | null, x: number, y: number): boolean => {
       for (; n; n = n.next) if (n.parts.some((p) => p.x === x && p.y === y)) return true;
       return false;
     };
+    best.set(idOf(tx, ty, into, false), 1);
     push(start);
     const clearSpan = (x: number, y: number, d: Dir, k: number, n: Node): boolean => {
       for (let i = 1; i < k; i++) {
@@ -331,9 +339,7 @@ export class Bot {
     };
     for (let c = 1; c < limit; c++) {
       for (const n of buckets[c] ?? []) {
-        const id = (this.at(n.x, n.y) * 4 + n.dir) * 2 + (n.straight ? 1 : 0);
-        if (seen.has(id)) continue;
-        seen.add(id);
+        if (best.get(idOf(n.x, n.y, n.dir, n.straight)) !== c) continue;
         for (const d of [0, 1, 2, 3] as Dir[]) {
           if (n.straight ? d !== n.dir : d === (n.dir + 2) % 4) continue;
           const x = n.x - DX[d];
@@ -346,7 +352,7 @@ export class Bot {
           }
           if (!this.free(x, y) || onPath(n, x, y)) continue;
           const ore = (this.map[this.at(x, y)]! & 255) !== 0 ? 3 : 0;
-          push({ x, y, dir: d, straight: false, next: n, cost: n.cost + 1 + ore, parts: [{ kind: Kind.belt, x, y, dir: d }] });
+          if (better(x, y, d, false, n.cost + 1 + ore)) push({ x, y, dir: d, straight: false, next: n, cost: n.cost + 1 + ore, parts: [{ kind: Kind.belt, x, y, dir: d }] });
           if (!tunnels) continue;
           for (let k = 2; k <= 5; k++) {
             const ex = x - DX[d] * k;
@@ -359,7 +365,7 @@ export class Bot {
               return out;
             }
             if (!this.free(ex, ey) || onPath(n, ex, ey) || !clearSpan(x, y, d, k, n)) continue;
-            push({
+            if (better(ex, ey, d, true, n.cost + 6 + k)) push({
               x: ex, y: ey, dir: d, straight: true, next: n, cost: n.cost + 6 + k,
               parts: [{ kind: Kind.tunnel, x: ex, y: ey, dir: d }, { kind: Kind.tunnel, x, y, dir: d }],
             });
@@ -381,7 +387,15 @@ export class Bot {
 
   /** Puts the hall between the running lines and belts five of them into it instead of their depots. */
   private async hall(): Promise<void> {
-    const ends = SHOWPIECES.map((n) => this.built.get(n)!);
+    const own: { value: number; end: { x: number; y: number } }[] = [];
+    for (const i of await this.hands.inventions()) {
+      const it = await this.hands.item(i);
+      const end = this.built.get(it.name);
+      // A rival may have been faster on some of them, and the hall takes only your own patents.
+      if (end && it.owner === 1) own.push({ value: it.value, end });
+    }
+    if (own.length < 5) throw new Stuck(`Only ${own.length} running lines with an own patent`);
+    const ends = own.sort((a, b) => b.value - a.value).slice(0, 5).map((o) => o.end);
     const cx = ends.reduce((t, e) => t + e.x, 0) / ends.length;
     const cy = ends.reduce((t, e) => t + e.y, 0) / ends.length;
     const spots: [number, number, number][] = [];

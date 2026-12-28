@@ -11,7 +11,6 @@ pub const CT_OUT_SCRAP: u32 = 0
 pub const CT_OUT_SAME: u32 = 1
 pub const CT_OUT_NEW: u32 = 2
 
-@derive(Copy)
 pub struct CtOut {
     pub kind: u32
     /// The result for SCRAP and SAME.
@@ -22,13 +21,17 @@ pub struct CtOut {
     /// Input the new item mostly comes from (its colours and name follow it), and the other or NONE.
     pub base: u32
     pub att: u32
+    /// A variant of `base` (worked, fitted, dyed, treated): it keeps the stem of base's name.
+    pub inherit: bool
 }
 
-priv fn ct_o_scrap() -> CtOut { CtOut { kind: CT_OUT_SCRAP, idx: CT_SCRAP, p: ct_props(0, 0, 0), key: 0, base: NONE, att: NONE } }
+priv fn ct_o_scrap() -> CtOut { CtOut { kind: CT_OUT_SCRAP, idx: CT_SCRAP, p: ct_props(0, 0, 0), key: 0, base: NONE, att: NONE, inherit: false } }
 
-priv fn ct_o_same(i: u32) -> CtOut { CtOut { kind: CT_OUT_SAME, idx: i, p: ct_props(0, 0, 0), key: 0, base: NONE, att: NONE } }
+priv fn ct_o_same(i: u32) -> CtOut { CtOut { kind: CT_OUT_SAME, idx: i, p: ct_props(0, 0, 0), key: 0, base: NONE, att: NONE, inherit: false } }
 
-priv fn ct_o_new(p: CtProps, base: u32, att: u32) -> CtOut { CtOut { kind: CT_OUT_NEW, idx: NONE, p, key: 0, base, att } }
+priv fn ct_o_new(p: CtProps, base: u32, att: u32) -> CtOut { CtOut { kind: CT_OUT_NEW, idx: NONE, p, key: 0, base, att, inherit: false } }
+
+priv fn ct_o_var(p: CtProps, base: u32, att: u32) -> CtOut { CtOut { kind: CT_OUT_NEW, idx: NONE, p, key: 0, base, att, inherit: true } }
 
 /// Traits that describe what a thing is made of or looks like and survive reshaping.
 const CT_KEEP_ON_RESHAPE: u32 = 1024 | 65536
@@ -38,15 +41,25 @@ priv fn ct_shape(c: Catalog, a: u32, mat: u32, form: u32) -> CtOut {
     let canon = ct_canon_of(c, mat, form)
     if canon != NONE { return ct_o_same(canon) }
     let p = c.props[a]
-    let q = ct_props(mat, form, p.traits & CT_KEEP_ON_RESHAPE)
+    let springy = if form == CT_F_COIL && ct_is_metal(mat) { CT_T_WOUND } else { 0u32 }
+    let q = ct_props(mat, form, (p.traits & CT_KEEP_ON_RESHAPE) | springy)
     ct_o_new(CtProps { mats: p.mats | (1u32 << mat), hue: p.hue, ..q }, a, NONE)
 }
 
-/// One piece of work by a single machine, done at most once.
+/// Pieces of single-machine work an item may carry; more would only reshuffle the same words.
+const CT_MAX_WORK: u32 = 2
+
+priv fn ct_work_count(w: u32) -> u32 {
+    let n: u32 = 0
+    for i in 0..8u32 { n += (w >> i) & 1 }
+    n
+}
+
+/// One piece of work by a single machine, done at most once and at most two kinds per item.
 priv fn ct_work(c: Catalog, a: u32, bit: u32) -> CtOut {
     let p = c.props[a]
-    if (p.work & bit) != 0 { return ct_o_same(a) }
-    ct_o_new(CtProps { work: p.work | bit, lastwork: bit, fresh: 0, lastfit: 0, ..p }, a, NONE)
+    if (p.work & bit) != 0 || ct_work_count(p.work) >= CT_MAX_WORK { return ct_o_same(a) }
+    ct_o_var(CtProps { work: p.work | bit, lastwork: bit, fresh: 0, lastfit: 0, ..p }, a, NONE)
 }
 
 pub fn ct_outcome(c: Catalog, machine: u32, a: u32, b: u32) -> CtOut {
@@ -119,6 +132,7 @@ priv fn ct_press(c: Catalog, a: u32) -> CtOut {
     if f == CT_F_ORE || f == CT_F_CHUNK || f == CT_F_BRICK || f == CT_F_WALL { return ct_shape(c, a, m, CT_F_POWDER) }
     if f == CT_F_POWDER { return ct_shape(c, a, m, CT_F_BLOCK) }
     if f == CT_F_PLANK { return ct_shape(c, a, CT_M_WOOD, CT_F_PLATE) }
+    if f == CT_F_BLOCK { return ct_o_same(a) }
     let small = f == CT_F_INGOT || f == CT_F_ROD || f == CT_F_PIPE || f == CT_F_SCREW || f == CT_F_GEAR || f == CT_F_WHEEL || f == CT_F_COIL
     if small || f == CT_F_BOTTLE || f == CT_F_TANK {
         if ct_is_metal(m) || m == CT_M_WOOD { return ct_shape(c, a, m, CT_F_PLATE) }
@@ -166,8 +180,10 @@ priv fn ct_loom(c: Catalog, a: u32) -> CtOut {
         if ct_is_metal(m) { return ct_shape(c, a, m, CT_F_COIL) }
         return ct_o_scrap()
     }
-    let coverable = f == CT_F_CLOTH || f == CT_F_GARMENT || f == CT_F_VEHICLE || f == CT_F_BOAT || f == CT_F_LAMP || f == CT_F_TANK || f == CT_F_PIPE || f == CT_F_BOTTLE || f == CT_F_CRATE || f == CT_F_FRAME || f == CT_F_INSTRUMENT
+    let coverable = f == CT_F_CLOTH || f == CT_F_GARMENT || f == CT_F_VEHICLE || f == CT_F_BOAT || f == CT_F_LAMP || f == CT_F_TANK || f == CT_F_PIPE || f == CT_F_BOTTLE || f == CT_F_CRATE || f == CT_F_FRAME || f == CT_F_INSTRUMENT || f == CT_F_WHEEL || f == CT_F_ENGINE || f == CT_F_DEVICE || f == CT_F_PANE
     if !coverable || m == CT_M_CHEMICAL { return ct_o_scrap() }
+    // Belts drive wheels, shafts and gearing; a belt round a camera means nothing.
+    if f == CT_F_DEVICE && (p.traits & (CT_T_GEARED | CT_T_POWERED | CT_T_WOVEN)) == 0 { return ct_o_scrap() }
     ct_work(c, a, CT_W_LOOM)
 }
 
@@ -195,6 +211,11 @@ priv fn ct_join_form(u: u32, bf: u32, af: u32) -> u32 {
     if ct_all(u, CT_T_FLOATING | CT_T_WOVEN) { return CT_F_BOAT }
     if ct_all(u, CT_T_WHEELED) && (ct_carrier(bf) || ct_carrier(af)) { return CT_F_VEHICLE }
     if ct_rank(bf) == 4 { return bf }
+    if ct_all(u, CT_T_EXPLOSIVE) {
+        if ct_all(u, CT_T_BRIGHT) { return CT_F_CRATE }
+        if bf == CT_F_PIPE || bf == CT_F_CRATE { return bf }
+        return CT_F_DEVICE
+    }
     if ct_all(u, CT_T_OPTICAL) && (ct_all(u, CT_T_GEARED) || ct_all(u, CT_T_HOLLOW)) { return CT_F_INSTRUMENT }
     if ct_all(u, CT_T_GEARED | CT_T_WOUND) && !ct_all(u, CT_T_POWERED) { return CT_F_CLOCK }
     if ct_all(u, CT_T_BRIGHT) { return CT_F_LAMP }
@@ -213,7 +234,13 @@ priv fn ct_join_form(u: u32, bf: u32, af: u32) -> u32 {
     if (u & CT_MECHANICAL) != 0 { return CT_F_DEVICE }
     if bf == CT_F_PLANK && af == CT_F_PLANK { return CT_F_CRATE }
     if bf == CT_F_PLATE && af == CT_F_PLATE { return CT_F_TANK }
-    CT_F_FRAME
+    // Plain structural parts make a frame; anything else together means nothing.
+    if ct_structural(bf) && ct_structural(af) { return CT_F_FRAME }
+    CT_F_SLAG
+}
+
+priv fn ct_structural(f: u32) -> bool {
+    f == CT_F_ROD || f == CT_F_PLATE || f == CT_F_PLANK || f == CT_F_PIPE || f == CT_F_SCREW || f == CT_F_BRICK || f == CT_F_INGOT || f == CT_F_FRAME
 }
 
 /// Forms that can be fitted to something without changing what it is.
@@ -227,11 +254,22 @@ priv fn ct_assemble(c: Catalog, lo: u32, hi: u32) -> CtOut {
     let ph = c.props[hi]
     let tl = c.items[lo].tier
     let th = c.items[hi].tier
-    if tl == 0 || th == 0 { return ct_o_scrap() }
-    if ct_loose(pl) || ct_loose(ph) { return ct_o_scrap() }
+    let bulk_l = tl == 0 || ct_loose(pl)
+    let bulk_h = th == 0 || ct_loose(ph)
+    if bulk_l != bulk_h {
+        // Loose stuff goes into a container as its load: a coal wagon, an ink bottle.
+        let box = if bulk_l { hi } else { lo }
+        let load = if bulk_l { lo } else { hi }
+        let pc = c.props[box]
+        if !ct_holds(pc, c.props[load]) { return ct_o_scrap() }
+        if pc.cargo != 0 { return ct_o_same(box) }
+        let pg = c.props[load]
+        return ct_o_var(CtProps { cargo: ct_cargo_code(pg), mats: pc.mats | pg.mats, fresh: 0, lastwork: 0, lastfit: 0, ..pc }, box, load)
+    }
+    if bulk_l { return ct_o_scrap() }
     if lo == hi {
-        if ct_has(pl, CT_T_PAIRED) { return ct_o_same(lo) }
-        return ct_o_new(CtProps { traits: pl.traits | CT_T_PAIRED, fresh: CT_T_PAIRED, lastwork: 0, lastfit: 0, ..pl }, lo, NONE)
+        if ct_has(pl, CT_T_PAIRED) || !ct_pairable(pl.form) { return ct_o_same(lo) }
+        return ct_o_var(CtProps { traits: pl.traits | CT_T_PAIRED, fresh: CT_T_PAIRED, lastwork: 0, lastfit: 0, ..pl }, lo, NONE)
     }
     // The more advanced input is the base: higher tier, then bigger form, then the smaller key.
     let rl = ct_rank(pl.form)
@@ -243,8 +281,22 @@ priv fn ct_assemble(c: Catalog, lo: u32, hi: u32) -> CtOut {
     let pa = c.props[att]
     let u = (pb.traits | pa.traits) & ~(CT_T_COLOURED | CT_T_PAIRED)
     let form = ct_join_form(u, pb.form, pa.form)
+    if form == CT_F_SLAG { return ct_o_scrap() }
+    if ct_all(u, CT_T_EXPLOSIVE) && (form == CT_F_ENGINE || form == CT_F_LAMP || form == CT_F_CLOCK || form == CT_F_GARMENT || (form == CT_F_VEHICLE && ct_all(u, CT_T_POWERED))) { return ct_o_scrap() }
+    // When the result is the other thing with this one added, that other thing is the base.
+    if form != pb.form && form == pa.form {
+        let t = base
+        base = att
+        att = t
+        pb = c.props[base]
+        pa = c.props[att]
+    }
     let kept = form == pb.form
-    let fresh = pa.traits & ~pb.traits & CT_FUNCTIONAL
+    // A blade bolted to a locomotive does not make it a cutting machine: it is only a fitted part.
+    if kept && ct_rank(form) >= 3 && form != CT_F_DEVICE { u = u & ~(CT_T_SHARP & ~pb.traits) }
+    // A new kind of thing is made of its bigger part.
+    let body = if kept || ct_rank(pb.form) >= ct_rank(pa.form) { base } else { att }
+    let fresh = u & ~pb.traits & CT_FUNCTIONAL
     let hue = ct_mix_hue(pb.hue, pa.hue)
     let traits = u | ct_form_traits(form)
     let fits: u32 = if kept { pb.fits } else { 0 }
@@ -255,22 +307,52 @@ priv fn ct_assemble(c: Catalog, lo: u32, hi: u32) -> CtOut {
         let bit = 1u32 << pa.form
         if (pb.fits & bit) != 0 { return ct_o_same(base) }
         fits = fits | bit
-        lastfit = pa.form + 1
+        lastfit = (pa.form + 1) | (pa.mat << 8)
     }
     if kept { traits = traits | (pb.traits & CT_T_PAIRED) }
-    ct_o_new(CtProps {
-        mat: pb.mat
+    let q = CtProps {
+        mat: c.props[body].mat
         form
         traits
         mats: pb.mats | pa.mats
         work: if kept { pb.work } else { 0 }
         treat: if kept { pb.treat } else { 0 }
+        cargo: if kept { pb.cargo } else { 0 }
         hue
         fits
         fresh
         lastwork: 0
         lastfit
-    }, base, att)
+    }
+    // Putting an engine or a charge into a thing makes a different kind of thing, not a variant.
+    if kept && (fresh & (CT_T_POWERED | CT_T_EXPLOSIVE)) == 0 { return ct_o_var(q, base, att) }
+    ct_o_new(q, body, if body == base { att } else { base })
+}
+
+/// Whether `box` can carry `load`: carts, wagons, boats and crates take anything loose; bottles
+/// take liquids and powders; tanks take liquids and coal. Fine ware and match boxes take nothing.
+priv fn ct_holds(box: CtProps, load: CtProps) -> bool {
+    let f = box.form
+    if box.mat == CT_M_CHEMICAL || (box.traits & (CT_T_FINE | CT_T_PAIRED)) != 0 { return false }
+    if f == CT_F_CRATE && (box.traits & (CT_T_HOT | CT_T_EXPLOSIVE)) != 0 { return false }
+    let liquid = load.form == CT_F_BOTTLE || load.form == CT_F_POWDER
+    if f == CT_F_VEHICLE { return !ct_has(box, CT_T_POWERED) }
+    if f == CT_F_BOAT || f == CT_F_CRATE { return true }
+    if f == CT_F_BOTTLE { return load.form == CT_F_BOTTLE || load.mat == CT_M_CHEMICAL }
+    if f == CT_F_TANK { return liquid || load.mat == CT_M_COAL }
+    false
+}
+
+/// What a load is, for naming: material + 1, form in bits 8..15, bit 16 for ink, bit 17 for chemicals.
+pub fn ct_cargo_code(p: CtProps) -> u32 {
+    let ink = if p.mat == CT_M_CHEMICAL && ct_has(p, CT_T_WRITTEN) { 65536u32 } else { 0u32 }
+    let chem = if p.mat == CT_M_CHEMICAL { 131072u32 } else { 0u32 }
+    (ct_treat_mat(p) + 1) | (p.form << 8) | ink | chem
+}
+
+/// Forms where two of a kind make a sensible pair (a gear train, a twin engine, binocular glasses).
+priv fn ct_pairable(f: u32) -> bool {
+    f == CT_F_GEAR || f == CT_F_WHEEL || f == CT_F_ENGINE || f == CT_F_LAMP || f == CT_F_BOAT || f == CT_F_PIPE || f == CT_F_PLATE || f == CT_F_PANE || f == CT_F_CLOTH || f == CT_F_INSTRUMENT || f == CT_F_TANK || f == CT_F_DEVICE || f == CT_F_VEHICLE || f == CT_F_BOTTLE
 }
 
 priv fn ct_is_dye(p: CtProps) -> bool {
@@ -295,6 +377,26 @@ pub fn ct_treat_mat(p: CtProps) -> u32 {
     CT_M_CHEMICAL
 }
 
+/// Two solids in the vat: a copper or brass plate or ingot electroplates a metal thing (Elkington,
+/// 1840). Anything else is nonsense.
+priv fn ct_plate(c: Catalog, lo: u32, hi: u32) -> CtOut {
+    let pl = c.props[lo]
+    let ph = c.props[hi]
+    let anode_l = ct_anode(pl)
+    let anode_h = ct_anode(ph)
+    if anode_l == anode_h { return ct_o_scrap() }
+    let solid = if anode_l { hi } else { lo }
+    let pa = if anode_l { pl } else { ph }
+    let ps = c.props[solid]
+    if !ct_is_metal(ps.mat) || ps.mat == pa.mat { return ct_o_scrap() }
+    if (ps.work & CT_W_VAT) != 0 || ct_work_count(ps.work) >= CT_MAX_WORK { return ct_o_same(solid) }
+    ct_o_var(CtProps { work: ps.work | CT_W_VAT, treat: pa.mat, mats: ps.mats | pa.mats, lastwork: CT_W_VAT, fresh: 0, lastfit: 0, ..ps }, solid, if anode_l { lo } else { hi })
+}
+
+priv fn ct_anode(p: CtProps) -> bool {
+    (p.mat == CT_M_COPPER || p.mat == CT_M_BRASS) && (p.form == CT_F_PLATE || p.form == CT_F_INGOT) && (p.traits & CT_FUNCTIONAL) == 0
+}
+
 /// The vat mixes loose things into chemicals, dyes solids and treats them with a coating.
 priv fn ct_vat(c: Catalog, lo: u32, hi: u32) -> CtOut {
     let pl = c.props[lo]
@@ -308,7 +410,7 @@ priv fn ct_vat(c: Catalog, lo: u32, hi: u32) -> CtOut {
         let q = ct_props(CT_M_CHEMICAL, if liquid { CT_F_BOTTLE } else { CT_F_POWDER }, (pl.traits | ph.traits) & (CT_T_EXPLOSIVE | CT_T_HOT | CT_T_WRITTEN))
         return ct_o_new(CtProps { mats: pl.mats | ph.mats, hue: ct_mix_hue(pl.hue, ph.hue), ..q }, higher, other)
     }
-    if !ml && !mh { return ct_o_scrap() }
+    if !ml && !mh { return ct_plate(c, lo, hi) }
     let solid = if ml { hi } else { lo }
     let agent = if ml { lo } else { hi }
     let ps = c.props[solid]
@@ -316,15 +418,19 @@ priv fn ct_vat(c: Catalog, lo: u32, hi: u32) -> CtOut {
     if ct_is_dye(pg) {
         let hue = ct_mix_hue(ps.hue, pg.hue)
         if hue == ps.hue { return ct_o_same(solid) }
-        return ct_o_new(CtProps { hue, fresh: CT_T_COLOURED, lastwork: 0, lastfit: 0, ..ps }, solid, agent)
+        return ct_o_var(CtProps { hue, fresh: CT_T_COLOURED, lastwork: 0, lastfit: 0, ..ps }, solid, agent)
     }
     if ct_has(pg, CT_T_EXPLOSIVE) {
+        // Only something hollow or a carrier can be charged with powder.
+        let f = ps.form
+        let holds = f == CT_F_PIPE || f == CT_F_CRATE || f == CT_F_BOTTLE || f == CT_F_TANK || f == CT_F_BOAT || (f == CT_F_VEHICLE && !ct_has(ps, CT_T_POWERED))
+        if !holds { return ct_o_scrap() }
         if ct_has(ps, CT_T_EXPLOSIVE) { return ct_o_same(solid) }
-        return ct_o_new(CtProps { traits: ps.traits | CT_T_EXPLOSIVE, fresh: CT_T_EXPLOSIVE, lastwork: 0, lastfit: 0, ..ps }, solid, agent)
+        return ct_o_var(CtProps { traits: ps.traits | CT_T_EXPLOSIVE, fresh: CT_T_EXPLOSIVE, lastwork: 0, lastfit: 0, ..ps }, solid, agent)
     }
     if !ct_coats(pg) { return ct_o_scrap() }
-    if (ps.work & CT_W_VAT) != 0 { return ct_o_same(solid) }
-    ct_o_new(CtProps { work: ps.work | CT_W_VAT, treat: ct_treat_mat(pg), mats: ps.mats | pg.mats, lastwork: CT_W_VAT, fresh: 0, lastfit: 0, ..ps }, solid, agent)
+    if (ps.work & CT_W_VAT) != 0 || ct_work_count(ps.work) >= CT_MAX_WORK { return ct_o_same(solid) }
+    ct_o_var(CtProps { work: ps.work | CT_W_VAT, treat: ct_treat_mat(pg), mats: ps.mats | pg.mats, lastwork: CT_W_VAT, fresh: 0, lastfit: 0, ..ps }, solid, agent)
 }
 
 /// Main, light and dark colour of a new invention, mixed from its inputs and kept readable on navy.

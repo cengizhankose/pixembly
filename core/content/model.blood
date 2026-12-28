@@ -107,20 +107,22 @@ pub struct CtProps {
     pub hue: u32
     /// Parts fitted by the assembler, one bit per form.
     pub fits: u32
+    /// Material + 1 of the load a container carries, 0 for none.
+    pub cargo: u32
     // Naming hints only (not part of what the item is): what the last step added.
     pub fresh: u32
     pub lastwork: u32
-    /// Form + 1 of the last part fitted, 0 for none.
+    /// Form + 1 of the last part fitted (material in bits 8 and up), 0 for none.
     pub lastfit: u32
 }
 
 pub fn ct_props(mat: u32, form: u32, traits: u32) -> CtProps {
-    CtProps { mat, form, traits, mats: 1u32 << mat, work: 0, treat: 0, hue: 0, fits: 0, fresh: 0, lastwork: 0, lastfit: 0 }
+    CtProps { mat, form, traits, mats: 1u32 << mat, work: 0, treat: 0, hue: 0, fits: 0, cargo: 0, fresh: 0, lastwork: 0, lastfit: 0 }
 }
 
 /// Whether two items are the same thing (naming hints aside).
 pub fn ct_same(a: CtProps, b: CtProps) -> bool {
-    a.mat == b.mat && a.form == b.form && a.traits == b.traits && a.mats == b.mats && a.work == b.work && a.treat == b.treat && a.hue == b.hue && a.fits == b.fits
+    a.mat == b.mat && a.form == b.form && a.traits == b.traits && a.mats == b.mats && a.work == b.work && a.treat == b.treat && a.hue == b.hue && a.fits == b.fits && a.cargo == b.cargo
 }
 
 pub fn ct_has(p: CtProps, t: u32) -> bool { (p.traits & t) != 0 }
@@ -147,7 +149,6 @@ pub fn ct_rank(form: u32) -> u32 {
 pub fn ct_form_traits(form: u32) -> u32 {
     if form == CT_F_GEAR { return CT_T_GEARED }
     if form == CT_F_WHEEL || form == CT_F_VEHICLE { return CT_T_WHEELED }
-    if form == CT_F_COIL { return CT_T_WOUND }
     if form == CT_F_PIPE || form == CT_F_TANK || form == CT_F_BOTTLE { return CT_T_HOLLOW }
     if form == CT_F_CLOTH || form == CT_F_GARMENT { return CT_T_WOVEN }
     if form == CT_F_ENGINE { return CT_T_POWERED | CT_T_HOT }

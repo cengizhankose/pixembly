@@ -205,7 +205,7 @@ test "exploring 3000 crafts finds at least 1000 distinct items" {
     let c = Catalog.new()
     let found = ct_t_explore(mut c, 3000, 99)
     let _ = dbg(found)
-    let _ = dbg(c.marked_count())
+    let _ = dbg(ct_marked_count(c))
     let _ = dbg(c.len() - c.curated())
     assert found >= 1000
 }
@@ -291,11 +291,11 @@ test "a save round trip rebuilds the same catalog" {
     let out = std.bytes.Bytes.new()
     a.write(mut out)
     let bytes = std.bytes.Bytes.into_vec(move out)
-    assert bytes.len() < 16 + 9 * a.discoveries().to_u64() + 1
+    assert bytes.len() < 16 + 9 * ct_discoveries(a).to_u64() + 1
     let r = Reader.new(bytes.clone())
     let .Some(b) = Catalog.read(mut r) else { fail NotFound {} }
     assert ct_t_same_items(a, b)
-    assert b.discoveries() == a.discoveries()
+    assert ct_discoveries(b) == ct_discoveries(a)
 }
 
 test "a damaged save gives None" {

@@ -108,11 +108,8 @@ pub fn Catalog.ticks(c: Catalog, machine: u32, out: u32) -> u32 {
     std.num.min(base + 6 * std.num.min(t - 1, 40u32), 200u32)
 }
 
-/// Hidden properties of an item (for tests and tools; the game should not need them).
-pub fn Catalog.props(c: Catalog, i: u32) -> CtProps { c.props[i] }
-
-/// Recipes that created inventions, in discovery order.
-pub fn Catalog.discoveries(c: Catalog) -> u32 { c.log.len().to_u32() }
+/// Recipes that created inventions (what a save stores).
+priv fn ct_discoveries(c: Catalog) -> u32 { c.log.len().to_u32() }
 
 priv fn ct_pack(machine: u32, a: u32, b: u32) -> u64 {
     let x = if b == NONE { 0x3fff_ffffu32 } else { b }
@@ -185,9 +182,8 @@ priv fn ct_invent(mut c: Catalog, machine: u32, a: u32, b: u32, o: CtOut) -> u32
     })
     c.props.push(p)
     c.marked.push(false)
-    // Something worked or fitted keeps the name stem of what it came from.
-    let bp = c.props[o.base]
-    if p.form == bp.form && p.mat == bp.mat {
+    // A variant keeps the name stem of what it came from.
+    if o.inherit {
         c.lin.push(c.lin[o.base])
         c.nsrc.push(c.nsrc[o.base])
     } else {
@@ -200,24 +196,31 @@ priv fn ct_invent(mut c: Catalog, machine: u32, a: u32, b: u32, o: CtOut) -> u32
     idx
 }
 
-/// Name of item `idx` in at most `max` characters, before any clash mark.
-priv fn ct_item_name(c: Catalog, idx: u32, max: u64) -> str {
+/// Name of item `idx` in at most `max` characters; `mark` asks for an inventor from the key.
+priv fn ct_item_name(c: Catalog, idx: u32, max: u64, mark: bool) -> str {
+    let p = c.props[idx]
+    let key = c.items[idx].key
+    let tier = c.items[idx].tier
     let src = c.nsrc[idx]
-    let stem: str = if src == NONE { "" } else { c.items[src].name.clone() }
-    let absorbs = if src == NONE { 0u32 } else { c.props[src].traits }
-    ct_name(c.props[idx], c.items[idx].key, c.lin[idx], stem, absorbs, c.items[idx].tier, max)
+    if src != NONE {
+        let stem: view str = c.items[src].name
+        let s = ct_name(p, key, c.lin[idx], stem, c.props[src].traits, tier, max, mark)
+        // A variant whose new words did not fit would read as the thing it came from.
+        if s != stem { return s }
+    }
+    ct_name(p, key, c.lin[idx], "", 0, tier, max, mark)
 }
 
 /// Name of a new invention. A clash with another item is resolved by a mark taken from the key, put
 /// on every invention that shares the name, so the result never depends on discovery order.
 priv fn ct_assign_name(mut c: Catalog, idx: u32) {
-    let base = ct_item_name(c, idx, 28)
+    let base = ct_item_name(c, idx, 28, false)
     let h = ct_fnv(base)
     if c.names.lookup(h) is .Some(holder) {
-        c.items[idx].name = ct_marked_name(c, idx)
+        c.items[idx].name = ct_marked_name(c, idx, base)
         c.marked[idx] = true
         if holder >= c.curated && !c.marked[holder] {
-            c.items[holder].name = ct_marked_name(c, holder)
+            c.items[holder].name = ct_marked_name(c, holder, base)
             c.marked[holder] = true
         }
     } else {
@@ -226,17 +229,24 @@ priv fn ct_assign_name(mut c: Catalog, idx: u32) {
     }
 }
 
-priv fn ct_marked_name(c: Catalog, idx: u32) -> str {
-    let n = 2 + ct_pick(ct_mix(c.items[idx].key), 91, 98)
-    let mark: str = " No. "
-    mark.push_u64(n)
-    let s = ct_item_name(c, idx, 28 - mark.len())
+/// Model numbers for clashing names, picked from the key.
+const CT_ROMAN: [str; 18] = ["II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX"]
+
+/// The rival patent: "Harrow's Covered Locomotive"; failing that a model, "Covered Locomotive IV".
+priv fn ct_marked_name(c: Catalog, idx: u32, base: str) -> str {
+    if !base.contains("'s") {
+        let s = ct_item_name(c, idx, 28, true)
+        if s.contains("'s") && s != base { return s }
+    }
+    let mark: str = " "
+    mark.push(CT_ROMAN[ct_pick(ct_mix(c.items[idx].key), 91, 18)])
+    let s = ct_item_name(c, idx, 28 - mark.len(), false)
     s.push(mark)
     s
 }
 
 /// How many inventions carry a clash mark.
-pub fn Catalog.marked_count(c: Catalog) -> u32 {
+priv fn ct_marked_count(c: Catalog) -> u32 {
     let n: u32 = 0
     for m in c.marked { if m { n += 1 } }
     n

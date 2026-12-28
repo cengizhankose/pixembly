@@ -28,12 +28,12 @@ const shot = async (name: string) => tab.shot(`${out}/${String(++shots).padStart
 
 class Finished extends Error {}
 
-/** Puts a tile in the middle of the screen, clear of the panels, and returns where to click. */
+/** Moves the map when a panel covers the tile, as a player would, and returns where to click. */
 async function show(x: number, y: number): Promise<{ x: number; y: number }> {
   return tab.eval(`(() => {
     const cam = ${S}.renderer.camera;
     const p = cam.tileToScreen(${x} + 0.5, ${y} + 0.5);
-    const clear = p.x > 380 && p.x < innerWidth - 380 && p.y > 120 && p.y < innerHeight - 200;
+    const clear = p.x > 60 && p.x < innerWidth - 60 && document.elementFromPoint(p.x, p.y)?.tagName === 'CANVAS';
     if (!clear) { cam.x = ${x} + 0.5; cam.y = ${y} + 0.5; cam.clamp(); }
     return cam.tileToScreen(${x} + 0.5, ${y} + 0.5);
   })()`);
@@ -65,7 +65,8 @@ const hands: Hands = {
     placed[kind] = (placed[kind] ?? 0) + 1;
     for (let attempt = 0; attempt < 3; attempt++) {
       await hold(kind, dir);
-      const p = await show(x, y);
+      // The hall is centred on the cursor; its position is the top-left tile.
+      const p = kind === Kind.hall ? await show(x + 1, y + 1) : await show(x, y);
       const under = await tab.eval<string>(`(() => { const e = document.elementFromPoint(${p.x}, ${p.y}); return e ? e.tagName + '.' + e.className : 'none'; })()`);
       await tab.click(p.x, p.y);
       const b = await core<{ kind: number; dir: number } | null>(`buildingAt(${x}, ${y})`);

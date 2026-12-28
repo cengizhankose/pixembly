@@ -15,11 +15,14 @@ const GLYPHS = {
   menu: ['xxxxxxx', 'xxxxxxx', '.......', 'xxxxxxx', 'xxxxxxx', '.......', 'xxxxxxx'],
   undo: ['..x....', '.xx....', 'xxxxxx.', '.xx...x', '..x...x', '......x', '..xxxx.'],
   lock: ['..xxx..', '.x...x.', '.x...x.', 'xxxxxxx', 'xxx.xxx', 'xxx.xxx', 'xxxxxxx'],
-  mail: ['xxxxxxx', 'xx...xx', 'x.x.x.x', 'x..x..x', 'x.....x', 'x.....x', 'xxxxxxx'],
+  /** Envelope, wider than tall, with a V flap: never to be mistaken for the square crate. */
+  mail: ['.......', 'xxxxxxx', 'xx...xx', 'x.x.x.x', 'x..x..x', 'x.....x', 'xxxxxxx'],
   book: ['xxx.xxx', 'x.x.x.x', 'x.xxx.x', 'x.x.x.x', 'x.xxx.x', 'x.x.x.x', 'xxxxxxx'],
   stamp: ['..xxx..', '..xxx..', '...x...', '...x...', 'xxxxxxx', 'xxxxxxx', '.x...x.'],
   crate: ['xxxxxxx', 'xx...xx', 'x.x.x.x', 'x..x..x', 'x.x.x.x', 'xx...xx', 'xxxxxxx'],
   scroll: ['.xxxxx.', 'x.....x', '.x.xx.x', '.x....x', '.x.xx.x', '.x....x', '..xxxxx'],
+  /** A written sheet with a wax seal: contracts, apart from the charter scroll and the crate. */
+  contract: ['xxxxxx.', 'x....x.', 'x.xx.x.', 'x....x.', 'x.x.xxx', 'x...xxx', 'xxxx.x.'],
   trophy: ['xxxxxxx', 'xxxxxxx', '.xxxxx.', '..xxx..', '...x...', '..xxx..', '.xxxxx.'],
   gear: ['.x.x.x.', 'xxxxxxx', '.xx.xx.', 'xx...xx', '.xx.xx.', 'xxxxxxx', '.x.x.x.'],
   help: ['.xxxxx.', 'xx...xx', '.....xx', '...xxx.', '...xx..', '.......', '...xx..'],

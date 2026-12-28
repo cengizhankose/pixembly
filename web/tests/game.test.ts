@@ -158,7 +158,9 @@ describe('tutorial', () => {
     expect(t.current?.id).toBe('extractor');
     expect(t.current?.slot).toBe(1);
     expect(t.feed(ev(Ev.built, Kind.belt))).toBe(false);
-    expect(t.feed(ev(Ev.built, Kind.extractor))).toBe(true);
+    expect(t.wantsDeposit(Kind.extractor)).toBe('Iron Ore');
+    expect(t.wantsDeposit(Kind.belt)).toBeNull();
+    expect(t.feed(ev(Ev.built, Kind.extractor), 'Iron Ore')).toBe(true);
     expect(t.current?.id).toBe('belt');
     t.feed(ev(Ev.built, Kind.belt));
     expect(t.current?.id).toBe('belt');
@@ -166,12 +168,24 @@ describe('tutorial', () => {
     expect(t.current?.id).toBe('furnace');
   });
 
+  test('the first extractor only counts on iron ore', () => {
+    const t = new Tutorial();
+    expect(t.feed(ev(Ev.built, Kind.extractor), 'Copper Ore')).toBe(false);
+    expect(t.current?.id).toBe('extractor');
+    expect(t.feed(ev(Ev.built, Kind.extractor), 'Iron Ore')).toBe(true);
+    expect(t.current?.id).toBe('belt');
+  });
+
+  test('every step has a touch text without keys or hover', () => {
+    for (const s of TUTORIAL) expect(s.touch).not.toMatch(/\b(press [0-9P]|key|hover|click)\b/i);
+  });
+
   test('steps done early are skipped over', () => {
     const t = new Tutorial();
     t.feed(ev(Ev.built, Kind.depot));
     t.feed(ev(Ev.built, Kind.furnace));
     for (let i = 0; i < 3; i++) t.feed(ev(Ev.built, Kind.belt));
-    t.feed(ev(Ev.built, Kind.extractor));
+    t.feed(ev(Ev.built, Kind.extractor), 'Iron Ore');
     expect(t.current?.id).toBe('ingot');
     t.feed(ev(Ev.invention, 8));
     expect(t.current?.id).toBe('patent');
@@ -221,7 +235,7 @@ describe('tutorial', () => {
 
   test('state round-trips, skip ends it, and a later charter jumps ahead', () => {
     const a = new Tutorial();
-    a.feed(ev(Ev.built, Kind.extractor));
+    a.feed(ev(Ev.built, Kind.extractor), 'Iron Ore');
     const b = new Tutorial(a.state());
     expect(b.current?.id).toBe('belt');
     b.skip();

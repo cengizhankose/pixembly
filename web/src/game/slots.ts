@@ -95,6 +95,12 @@ export function slotOf(kind: Kind): number {
   return SLOTS.findIndex((kinds) => kinds.includes(kind));
 }
 
+/** Where a kind sits on the toolbar, in words that suit keys and touch alike: "slot 5", or for a later variant "slot 1, in the row above the toolbar". */
+export function whereIs(kind: Kind): string {
+  const slot = slotOf(kind);
+  return SLOTS[slot]![0] === kind ? `slot ${slot + 1}` : `slot ${slot + 1}, in the row above the toolbar`;
+}
+
 export interface SlotPress {
   tool: Kind | null;
   /** Set when every kind in the slot is still locked: the first of them, for the message. */

@@ -10,6 +10,7 @@ const AUTO_DISMISS_MS = 20_000;
 function Card({ card, more }: { card: InventionCard; more: number }) {
   useGame((s) => s.slowRev);
   const money = useGame((s) => s.hud?.money ?? 0);
+  const patents = useGame((s) => s.hud?.patents ?? 0);
   const tutorialPatent = useGame((s) => s.tutorial?.hint === 'patent');
   const [held, setHeld] = useState(false);
   const info = session.item(card.item);
@@ -22,9 +23,13 @@ function Card({ card, more }: { card: InventionCard; more: number }) {
 
   if (!info) return null;
   const rival = info.owner >= 2;
+  // Not in the period catalogue and not dug: the engine made it up from this factory's own combination.
+  const novel = !info.curated && !info.raw;
+  // The reason to pay is spelled out until the player has a few patents; after that it would only nag.
+  const learning = patents < 3;
   return (
     <article
-      className={`invention panel${card.first ? ' first' : ''}${card.stamped ? ' stamped' : ''}${more > 0 ? ' stacked' : ''}`}
+      className={`invention panel${card.first ? ' first' : ''}${novel ? ' novel' : ''}${card.stamped ? ' stamped' : ''}${more > 0 ? ' stacked' : ''}`}
       aria-label={`New invention: ${info.name}`}
       onPointerEnter={() => setHeld(true)}
       onPointerLeave={() => setHeld(false)}
@@ -32,7 +37,7 @@ function Card({ card, more }: { card: InventionCard; more: number }) {
       onBlur={() => setHeld(false)}
     >
       <header className="invention-head">
-        <span className="invention-kicker">{card.first ? 'Your first invention!' : 'New invention'}</span>
+        <span className="invention-kicker">{card.first ? 'Your first invention!' : novel ? 'A true invention' : 'New invention'}</span>
         <button type="button" className="icon-btn" aria-label={`Dismiss ${info.name}`} onClick={() => session.dismissInvention(card.item)}>
           <Glyph name="close" size={12} />
         </button>
@@ -45,8 +50,9 @@ function Card({ card, more }: { card: InventionCard; more: number }) {
           <h2 className="invention-name">{info.name}</h2>
           <p className="small muted">{recipeText(info)}</p>
           <p className="small">
-            Worth <Money value={info.price} /> each{card.first ? '. Nobody in the world has made one before.' : ''}
+            Worth <Money value={info.price} /> each
           </p>
+          {novel && <p className="small novel-line">Nobody has made this before. The name and the look are yours to patent.</p>}
         </div>
       </div>
       {card.stamped ? (
@@ -62,6 +68,11 @@ function Card({ card, more }: { card: InventionCard; more: number }) {
         </div>
       ) : info.owner === 1 ? null : (
         <div className="actions">
+          {learning && (
+            <p className="small patent-why">
+              A patent adds 50% to every sale of it and brings royalties from rivals. Leave it, and a rival may file first and take 30% of your sales.
+            </p>
+          )}
           <button
             type="button"
             className={`btn orange${tutorialPatent ? ' guide' : ''}`}
@@ -88,7 +99,8 @@ export function Inventions() {
   if (cards.length === 0) return null;
   const top = cards[cards.length - 1]!;
   const rest = cards.slice(0, -1).reverse();
-  const open = rest.filter((c) => !c.stamped).map((c) => session.item(c.item)).filter((i) => i !== null && i.owner === 0);
+  // The card on screen counts too: "File all" means every open invention, not only the ones below it.
+  const open = cards.filter((c) => !c.stamped).map((c) => session.item(c.item)).filter((i) => i !== null && i.owner === 0);
   const fee = open.reduce((s, i) => s + (i?.fee ?? 0), 0);
 
   return (
@@ -102,7 +114,7 @@ export function Inventions() {
             </button>
             {open.length > 1 && (
               <button type="button" className="btn orange tiny" disabled={money < fee} onClick={() => session.patentAll(open.map((i) => i!.i))}>
-                File all · <Money value={fee} />
+                File all {open.length} · <Money value={fee} />
               </button>
             )}
             <button type="button" className="link-btn" onClick={() => session.dismissAllInventions()}>

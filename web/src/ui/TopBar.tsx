@@ -61,31 +61,41 @@ export function TopBar() {
   return (
     <header className="topbar panel">
       <Wordmark />
-      <div className="stat money-stat" title="Money and income per minute">
-        <Money value={hud.money} />
-        <span className={`income num ${hud.incomePerMinute >= 0 ? 'up' : 'down'}`}>{perMinute(hud.incomePerMinute)}</span>
-      </div>
-      <button type="button" className="stat stat-btn" title="Inventions: open the notebook (N)" onClick={() => session.togglePanel('notebook')} aria-label={`${hud.inventions} inventions. Open the notebook`}>
-        <Glyph name="star" />
-        <span className="num">{short(hud.inventions)}</span>
-        <span className="stat-label">inventions</span>
-      </button>
-      <button type="button" className="stat stat-btn" title="Patents: open the Patent Office (P)" onClick={() => session.togglePanel('patents')} aria-label={`${hud.patents} patents, ${hud.patentable} can be filed. Open the Patent Office`}>
-        <Glyph name="stamp" />
-        <span className="num">{short(hud.patents)}</span>
-        <span className="stat-label">patents</span>
-        {hud.patentable > 0 && <span className="badge num">{hud.patentable}</span>}
-      </button>
-      <button
-        type="button"
-        className="charter-stat stat-btn"
-        aria-expanded={charterOpen}
-        aria-label={endless ? 'Endless mode' : `Charter ${hud.charter}, ${Math.round(hud.charterProgress * 100)}% done. Show the charter card`}
-        onClick={() => session.store.setState({ charterOpen: !charterOpen })}
-      >
-        <span className="charter-name">{endless ? 'Endless works' : `${hud.charter}. ${CHARTER_TITLES[hud.charter - 1] ?? ''}`}</span>
-        {!endless && <Bar value={hud.charterProgress} label="Charter progress" tone="orange" />}
-      </button>
+      {visiting ? (
+        <div className="stat visit-stat" title={`You are looking round ${visiting}. Its money and charter are not yours.`}>
+          <Glyph name="globe" />
+          <span className="visit-name">{visiting}</span>
+          <span className="stat-label">visiting</span>
+        </div>
+      ) : (
+        <>
+          <div className="stat money-stat" title="Money and income per minute">
+            <Money value={hud.money} />
+            <span className={`income num ${hud.incomePerMinute >= 0 ? 'up' : 'down'}`}>{perMinute(hud.incomePerMinute)}</span>
+          </div>
+          <button type="button" className="stat stat-btn" title="Inventions: open the notebook (N)" onClick={() => session.togglePanel('notebook')} aria-label={`${hud.inventions} invention${hud.inventions === 1 ? '' : 's'}. Open the notebook`}>
+            <Glyph name="star" />
+            <span className="num">{short(hud.inventions)}</span>
+            <span className="stat-label">{hud.inventions === 1 ? 'invention' : 'inventions'}</span>
+          </button>
+          <button type="button" className="stat stat-btn" title="Patents: open the Patent Office (P)" onClick={() => session.togglePanel('patents')} aria-label={`${hud.patents} patent${hud.patents === 1 ? '' : 's'}, ${hud.patentable} can be filed. Open the Patent Office`}>
+            <Glyph name="stamp" />
+            <span className="num">{short(hud.patents)}</span>
+            <span className="stat-label">{hud.patents === 1 ? 'patent' : 'patents'}</span>
+            {hud.patentable > 0 && <span className="badge num">{hud.patentable}</span>}
+          </button>
+          <button
+            type="button"
+            className="charter-stat stat-btn"
+            aria-expanded={charterOpen}
+            aria-label={endless ? 'Endless mode' : `Charter ${hud.charter}, ${Math.round(hud.charterProgress * 100)}% done. Show the charter card`}
+            onClick={() => session.store.setState({ charterOpen: !charterOpen })}
+          >
+            <span className="charter-name">{endless ? 'Endless works' : `${hud.charter}. ${CHARTER_TITLES[hud.charter - 1] ?? ''}`}</span>
+            {!endless && <Bar value={hud.charterProgress} label="Charter progress" tone="orange" />}
+          </button>
+        </>
+      )}
 
       <div className="speed" role="group" aria-label="Game speed">
         <button type="button" className={`speed-btn${paused ? ' on' : ''}`} aria-pressed={paused} aria-label={paused ? 'Resume (Space)' : 'Pause (Space)'} onClick={() => session.togglePause()}>
@@ -100,7 +110,7 @@ export function TopBar() {
 
       <nav className="nav" aria-label="Panels">
         <NavButton panel="warehouse" glyph="crate" label="Warehouse" />
-        <NavButton panel="contracts" glyph="scroll" label="Contracts" />
+        <NavButton panel="contracts" glyph="contract" label="Contracts" />
         {hallOpen && <NavButton panel="exhibition" glyph="trophy" label="Exhibition" />}
         <NavButton panel="telegrams" glyph="mail" label="Telegrams" badge={unread} />
         {!visiting && <NavButton panel="online" glyph="globe" label="Visit" />}
@@ -120,7 +130,7 @@ export function VisitBanner() {
   return (
     <div className="visit-banner panel" role="status">
       <span>
-        Visiting <strong>{visiting}</strong>’s factory. Look around; building is off.
+        Visiting <strong>{visiting}</strong>. Look around; building is off.
       </span>
       <button type="button" className="btn orange" onClick={() => session.leaveVisit()}>
         Return to my factory

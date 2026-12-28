@@ -40,8 +40,11 @@ export interface ItemInfo {
   b: number;
   /** 0 nobody, 1 you, 2..4 rivals. */
   owner: number;
-  made: number;
+  /** True once one of your machines has made it. */
+  made: boolean;
   stock: number;
+  /** Depot arrivals are stored (up to 200) instead of sold. */
+  keep: boolean;
   fee: number;
   license: number;
 }

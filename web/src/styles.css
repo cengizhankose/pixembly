@@ -723,6 +723,16 @@ legend {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.topbar .visit-stat {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--blue-hi);
+}
+.visit-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .speed {
   display: flex;
   gap: 2px;
@@ -847,6 +857,61 @@ legend {
   gap: 4px;
   font-size: 12px;
 }
+.goal-glyph {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--gold);
+}
+/* How a goal is made: machine and inputs, with never-made inputs broken down beneath. */
+.recipe-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--navy-4);
+}
+.recipe-tree:empty {
+  display: none;
+}
+.recipe-tree.top {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  padding-left: 8px;
+}
+.recipe {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.recipe-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  padding: 2px 0;
+}
+.recipe-machine,
+.recipe-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.recipe-in,
+.recipe-out {
+  color: var(--text);
+}
+.charter-steps {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+}
+.charter-steps li {
+  margin: 2px 0;
+}
+.charter-steps li.done {
+  color: var(--text-dim);
+  text-decoration: line-through;
+}
 
 /* ── Telegrams: paper slips, the one warm surface ──────────────────── */
 
@@ -906,6 +971,10 @@ legend {
 }
 .telegram.pinned {
   flex: none;
+}
+.telegram .t-bonus {
+  font-family: var(--font-pixel);
+  font-weight: 600;
 }
 .t-actions {
   display: flex;
@@ -1072,6 +1141,12 @@ legend {
   line-height: 1.1;
   text-align: center;
 }
+/* Slot names reserve two lines, so the toolbar keeps its height whatever variant or lock it shows. */
+.tool .tool-name {
+  display: grid;
+  align-items: center;
+  min-height: 2.2em;
+}
 .tool-cost {
   display: inline-flex;
   align-items: center;
@@ -1088,6 +1163,7 @@ legend {
   font-family: var(--font-pixel);
   font-size: 12px;
   color: var(--text-dim);
+  white-space: nowrap;
 }
 .crate-badge {
   position: absolute;
@@ -1100,6 +1176,16 @@ legend {
   border: 2px solid var(--outline);
   font-size: 12px;
   line-height: 14px;
+}
+/* Something unlocked and not yet tried: a dot on its slot and on its variant. */
+.new-dot {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  background: var(--orange);
+  border: 2px solid var(--outline);
 }
 /* Variants: one slim row on the toolbar's top edge over its slot (placed by Toolbar.tsx), never taller
    than --flyout-h and never wider than the toolbar. */
@@ -1475,6 +1561,27 @@ kbd {
   margin: 0 0 2px;
   font-size: 20px;
 }
+.nb-keep {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 12px;
+  padding: 8px 10px;
+  background: var(--surface-sunk);
+  border: 2px solid var(--outline);
+  cursor: pointer;
+}
+.nb-keep .toggle {
+  flex: none;
+}
+.nb-keep > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nb-keep-title {
+  font-family: var(--font-pixel);
+}
 .tree,
 .tree ul {
   list-style: none;
@@ -1661,6 +1768,17 @@ kbd {
     repeating-linear-gradient(90deg, transparent 0 46px, rgb(255 210 63 / 0.05) 46px 48px),
     var(--surface);
 }
+/* Something the engine invented, not a period good: gold frame and a line saying so. */
+.invention.novel {
+  border-color: var(--gold);
+}
+.novel-line {
+  color: var(--gold);
+}
+.patent-why {
+  flex-basis: 100%;
+  color: var(--text-dim);
+}
 .invention.first .invention-icon {
   animation: shine 1.2s steps(6) 240ms both;
 }
@@ -1774,6 +1892,15 @@ kbd {
   font-family: var(--font-pixel);
   font-size: 18px;
 }
+.spark-figure {
+  margin: 0;
+}
+.spark-figure figcaption {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 4px;
+}
 .spark {
   width: 100%;
   height: 56px;
@@ -1855,18 +1982,30 @@ kbd {
 
 /* ── Smaller screens ───────────────────────────────────────────────── */
 
-@container topbar (max-width: 1620px) {
-  .nav-label {
-    display: none;
-  }
-}
-@container topbar (max-width: 1240px) {
+/* Content widths (bar width minus 34 px), measured from the fonts with every panel button shown and money
+   like 128k: all labels need 1517 px with a 120 px charter, without "inventions"/"patents" 1380, without
+   the wordmark 1240, and with tighter panel buttons 1200 (a bar of about 1240). Below that the panel
+   buttons are icons with tooltips, 783 px at the smallest, so Menu stays on screen from 1024 px up. */
+@container topbar (max-width: 1520px) {
   .stat-label {
     display: none;
   }
 }
-@container topbar (max-width: 1100px) {
+@container topbar (max-width: 1380px) {
   .topbar .wordmark {
+    display: none;
+  }
+}
+@container topbar (max-width: 1240px) {
+  .nav {
+    gap: 2px;
+  }
+  .nav-btn {
+    padding: 2px 6px;
+  }
+}
+@container topbar (max-width: 1200px) {
+  .nav-label {
     display: none;
   }
 }
@@ -1980,11 +2119,22 @@ kbd {
   .toolbar-wrap {
     width: calc(100% - 2 * var(--edge));
   }
+  /* All eight slots share the width, so the Depot and the rest never scroll out of reach. */
   .toolbar {
     width: 100%;
+    gap: 3px;
+    padding: 4px;
+    overflow-x: visible;
   }
   .tool {
-    width: 64px;
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+    padding: 10px 0 3px;
+  }
+  .tool .tool-name,
+  .tool .lock-word {
+    display: none;
   }
   .hover-info {
     display: none;

@@ -86,15 +86,16 @@ export const Ev = {
   investor: 16,
 } as const;
 
+/** Fallbacks; `Session` words most of them with the building, item and money involved. */
 export const ERRORS: Record<number, string> = {
-  [-1]: 'Outside the factory grounds',
-  [-2]: 'Tile is occupied',
-  [-3]: 'Extractors need a resource deposit',
-  [-4]: 'Not enough money',
-  [-5]: 'Not unlocked yet',
+  [-1]: 'Outside the factory grounds: stay inside the fence',
+  [-2]: 'Tile is occupied: remove what stands there first',
+  [-3]: 'Extractors must stand on a resource deposit',
+  [-4]: 'Not enough money. Removing a building refunds it in full',
+  [-5]: 'Not unlocked yet: fulfil more charters',
   [-6]: 'Nothing there',
-  [-7]: 'Not allowed here',
+  [-7]: 'That cannot be done here',
   [-8]: 'Already done',
-  [-9]: 'Missing item in the warehouse',
-  [-10]: 'Invalid choice',
+  [-9]: 'Not in the warehouse: tick Keep on it in the Notebook',
+  [-10]: 'That choice is not valid',
 };

@@ -1,5 +1,4 @@
 import { useMemo, useRef } from 'react';
-import { Kind } from '../core/ids';
 import { session } from '../game/session';
 import { percent, short } from '../game/format';
 import { useGame } from '../game/store';
@@ -10,7 +9,7 @@ const TREND_EPS = 0.005;
 export function Warehouse() {
   const slowRev = useGame((s) => s.slowRev);
   const rev = useGame((s) => s.rev);
-  const rows = useMemo(() => session.warehouse().filter((r) => r.n > 0), [rev]);
+  const rows = useMemo(() => session.warehouse().filter((r) => r.n > 0 || r.keep), [rev]);
   /** Demand a few seconds ago, per item, for the trend arrow. */
   const seen = useRef(new Map<number, { demand: number; trend: number }>());
   const trends = useMemo(() => {
@@ -27,18 +26,18 @@ export function Warehouse() {
     return out;
   }, [slowRev]);
 
-  const total = rows.reduce((sum, r) => (r.keep ? sum : sum + r.n * (session.item(r.item)?.price ?? 0)), 0);
+  const total = rows.reduce((sum, r) => sum + r.n * (session.item(r.item)?.price ?? 0), 0);
 
   return (
     <Drawer title="Warehouse" glyph="crate">
-      <p className="muted small">Depots fill the warehouse and the market buys from it. Each sale lowers that item's demand; it recovers with time.</p>
+      <p className="muted small">Depots sell at once. Keep stores up to 200 of an item here for trades, contracts and buildings. Each sale lowers that item's demand; it recovers with time.</p>
       {rows.length === 0 ? (
         <Empty
-          title="The warehouse is empty"
-          text="Belt finished goods into a Depot (key 7) and they arrive here."
+          title="Nothing kept yet"
+          text="Open an item in the Notebook and tick Keep. Its next arrivals at a Depot are stored here instead of sold."
           action={
-            <button type="button" className="btn blue" onClick={() => { session.openPanel(null); session.chooseKind(Kind.depot); }}>
-              Choose the Depot
+            <button type="button" className="btn blue" onClick={() => session.openPanel('notebook')}>
+              Open the Notebook
             </button>
           }
         />
@@ -85,7 +84,7 @@ export function Warehouse() {
                       </label>
                     </td>
                     <td>
-                      <button type="button" className="btn orange tiny" onClick={() => session.sell(r.item)} aria-label={`Sell all ${info?.name ?? 'item'}`}>
+                      <button type="button" className="btn orange tiny" disabled={r.n === 0} onClick={() => session.sell(r.item)} aria-label={`Sell all ${info?.name ?? 'item'}`}>
                         Sell all
                       </button>
                     </td>
@@ -95,7 +94,7 @@ export function Warehouse() {
             </tbody>
           </table>
           <p className="muted small">
-            Items marked Keep stay for contracts, the exhibition and trades. Everything else would fetch about <Money value={total} /> now.
+            Untick Keep and the next arrivals sell again. Selling all stock here would fetch about <Money value={total} /> now.
           </p>
         </>
       )}

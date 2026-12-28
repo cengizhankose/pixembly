@@ -8,6 +8,8 @@ export interface Telegram {
   text: string;
   /** Game tick it arrived. */
   tick: number;
+  /** Money paid with it, shown with the coin (a charter bonus). */
+  money?: number;
 }
 
 /** UI state stored next to the core's own bytes. */
@@ -16,6 +18,8 @@ export interface SaveMeta {
   telegrams: Telegram[];
   slotMemory: Kind[];
   camera: { x: number; y: number; zoom: number } | null;
+  /** Kinds unlocked but not yet chosen as a tool: their slot and variant carry a dot. */
+  fresh?: Kind[];
 }
 
 export interface SaveRecord {

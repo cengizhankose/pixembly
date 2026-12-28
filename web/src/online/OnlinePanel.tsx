@@ -538,7 +538,7 @@ function Sell({ onListed }: { onListed: () => void }) {
 
   const options: [SellKind, string, GlyphName][] = [['goods', 'Goods', 'box'], ['machine', 'Machine', 'crate'], ['license', 'License', 'stamp']];
   const empty =
-    what === 'goods' && warehouse.length === 0 ? 'Your warehouse is empty. Goods that reach a Depot can be sold here.'
+    what === 'goods' && warehouse.length === 0 ? 'Your warehouse is empty. Depots sell at once; tick Keep on an item in the Notebook to store up to 200 of it for trades.'
     : what === 'machine' && crated.length === 0 ? 'No crated machines. Pack a building into a crate in your factory, then sell the crate here.'
     : what === 'license' && patents.state === 'ready' && licensable.length === 0 ? 'Only world firsts can be licensed. Check World patents for yours.'
     : null;
@@ -859,7 +859,9 @@ export function OnlinePanel({ session }: { session: OnlineHost }) {
   else if (health === 'offline') {
     body = (
       <State glyph="globe" tone="offline" title="Playing offline"
-        text={<>{offlineText}. The whole game works without it. To use it, run <code>bun run start</code> in <code>server/</code>.</>}
+        text={import.meta.env.DEV
+          ? <>{offlineText}. The whole game works without it. To use it, run <code>bun run start</code> in <code>server/</code>.</>
+          : 'Visits and trade need the online registry, which cannot be reached. Your own factory is fine.'}
         action={<button type="button" className="btn metal" onClick={() => void check()}>Try again</button>} />
     );
   } else if (who === null) {

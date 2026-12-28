@@ -2,7 +2,8 @@ import { duration } from '../game/format';
 import type { Telegram } from '../game/saves';
 import { session } from '../game/session';
 import { useGame } from '../game/store';
-import { Drawer, Empty, Glyph } from './common';
+import { tutorialText } from '../game/tutorial';
+import { Drawer, Empty, Glyph, Money } from './common';
 
 const KIND_LABEL: Record<Telegram['kind'], string> = {
   tutorial: 'Instruction',
@@ -25,6 +26,11 @@ function Slip({ t, onClose }: { t: Telegram; onClose?: () => void }) {
       </header>
       <h3>{t.title}</h3>
       <p>{t.text}</p>
+      {t.money !== undefined && (
+        <p className="t-bonus">
+          Bonus paid <Money value={t.money} />
+        </p>
+      )}
     </article>
   );
 }
@@ -40,7 +46,7 @@ export function TutorialSlip() {
         <span className="t-kind">Instruction · Charter {step.charter}</span>
       </header>
       <h3>{step.title}</h3>
-      <p>{step.text}</p>
+      <p>{tutorialText(step)}</p>
       <div className="t-actions">
         {step.hint === 'patent' && (
           <button type="button" className="btn orange tiny" onClick={() => session.openPanel('patents')}>

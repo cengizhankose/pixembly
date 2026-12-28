@@ -59,6 +59,8 @@ export interface GameState {
   kinds: KindInfo[];
   tool: Kind | null;
   dir: Dir;
+  /** Unlocked kinds not yet chosen as a tool; saved with the meta. */
+  fresh: Kind[];
   slotMemory: Kind[];
   hover: { x: number; y: number; deposit: number } | null;
   selected: { x: number; y: number } | null;
@@ -120,6 +122,7 @@ export const store = createStore<GameState>()(() => ({
   kinds: [],
   tool: null,
   dir: 1,
+  fresh: [],
   slotMemory: SLOTS.map((k) => k[0]!),
   hover: null,
   selected: null,

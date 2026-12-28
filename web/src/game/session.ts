@@ -18,12 +18,12 @@ import { claimWorldFirst } from '../online/ledger';
 import type { OnlineHost } from '../online/types';
 import { Renderer } from '../render';
 import type { PathStep } from './belt';
-import { short } from './format';
+import { duration, short } from './format';
 import { Input } from './input';
 import { readSaves, writeSave, hasSave, type SaveMeta, type Telegram } from './saves';
-import { CHARTER_TITLES, KIND_NAME, UNLOCKED_BY, isPath, rotate, slotOf, pressSlot, unlockLabel } from './slots';
+import { CHARTER_TITLES, KIND_NAME, UNLOCKED_BY, isPath, rotate, slotOf, pressSlot, unlockLabel, whereIs } from './slots';
 import { DRAWERS, persistSettings, store, type Panel, type Settings } from './store';
-import { Tutorial } from './tutorial';
+import { Tutorial, tutorialText } from './tutorial';
 import { UndoStack, type UndoAction } from './undo';
 
 const STEP_MS = 1000 / TICKS_PER_SECOND;
@@ -60,7 +60,11 @@ export class Session implements OnlineHost {
   private readonly rivalNews = new Set<string>();
   private readonly frameSounds = new Set<Sound>();
   private ownCamera: { x: number; y: number; zoom: number } | null = null;
+  /** Whether the charter card was open before a visit: the host's charter is not the player's. */
+  private charterBeforeVisit = true;
   private hadInvention = false;
+  /** Bonus of the active charter, read ahead: by the time its event arrives the core already shows the next one. */
+  private charterBonus = 0;
   private raf = 0;
   private last = 0;
   private acc = 0;
@@ -151,6 +155,7 @@ export class Session implements OnlineHost {
     if (!meta) this.tutorial.syncCharter(hud.charter);
     this.syncTutorialGoals();
     this.hadInvention = hud.inventions > 0;
+    this.charterBonus = core.query(Query.charter).bonus ?? 0;
     if (meta?.camera && this.renderer) Object.assign(this.renderer.camera, meta.camera);
     this.renderer?.camera.clamp();
     this.acc = 0;
@@ -174,6 +179,7 @@ export class Session implements OnlineHost {
       visiting: null,
       canUndo: false,
       slotMemory: meta?.slotMemory ?? store.getState().slotMemory,
+      fresh: meta?.fresh ?? [],
       tutorial: this.tutorial.current,
       // Endless mode has no goals to show: the card starts folded there.
       charterOpen: hud.charter <= 8,
@@ -186,7 +192,7 @@ export class Session implements OnlineHost {
       );
     }
     const step = this.tutorial.current;
-    if (step && fresh) this.telegram('tutorial', step.title, step.text, false);
+    if (step && fresh) this.telegram('tutorial', step.title, tutorialText(step), false);
   }
 
   newFactory(): void {
@@ -365,7 +371,13 @@ export class Session implements OnlineHost {
     let advanced = false;
     for (const ev of events) {
       const [type, a, b, c] = ev;
-      if (this.tutorial.feed(ev)) advanced = true;
+      // A step that wants a deposit (the first extractor on Iron Ore) is told what the build stands on.
+      const want = type === Ev.built ? this.tutorial.wantsDeposit(a) : null;
+      const deposit = want === null ? undefined : (this.item(this.depositAt(b, c))?.name ?? 'bare ground');
+      if (this.tutorial.feed(ev, deposit)) advanced = true;
+      if (want !== null && deposit !== want) {
+        this.note(`That's ${deposit}. The charter wants ${want}. Removing the extractor refunds it in full.`, 'info');
+      }
       switch (type) {
         case Ev.built:
           r?.effect('build', b, c);
@@ -411,18 +423,23 @@ export class Session implements OnlineHost {
         }
         case Ev.charter: {
           this.sound('charter');
-          const names = (Object.keys(UNLOCKED_BY).map(Number) as Kind[])
-            .filter((k) => UNLOCKED_BY[k] === a)
-            .map((k) => KIND_NAME[k])
-            .join(', ');
+          const unlocked = (Object.keys(UNLOCKED_BY).map(Number) as Kind[]).filter((k) => UNLOCKED_BY[k] === a);
+          const names = unlocked.map((k) => `${KIND_NAME[k]} (${whereIs(k)})`).join(', ');
           this.telegram(
             'story',
             `Charter ${a} fulfilled`,
             a >= 8
               ? 'The Great Exhibition is yours. The works run on as long as you like. STOP.'
-              : `${CHARTER_TITLES[a - 1] ?? 'Charter'} is done.${names ? ` Unlocked: ${names}.` : ''} The next charter awaits. STOP.`,
+              : `${CHARTER_TITLES[a - 1] ?? 'Charter'} is done.${names ? ` New: ${names}.` : ''} The next charter awaits. STOP.`,
+            true,
+            this.charterBonus,
           );
-          if (a >= 8) store.setState({ charterOpen: false });
+          this.charterBonus = this.own?.query(Query.charter).bonus ?? 0;
+          const s = store.getState();
+          store.setState({
+            fresh: [...s.fresh, ...unlocked.filter((k) => !s.fresh.includes(k))],
+            ...(a >= 8 ? { charterOpen: false } : {}),
+          });
           this.saveSoon = true;
           break;
         }
@@ -483,7 +500,7 @@ export class Session implements OnlineHost {
   private tutorialAdvanced(): void {
     const step = this.tutorial.current;
     store.setState({ tutorial: step });
-    if (step) this.telegram('tutorial', step.title, step.text, false);
+    if (step) this.telegram('tutorial', step.title, tutorialText(step), false);
   }
 
   skipTutorial(): void {
@@ -533,9 +550,10 @@ export class Session implements OnlineHost {
 
   // ── Messages ─────────────────────────────────────────────────────────
 
-  telegram(kind: Telegram['kind'], title: string, text: string, float = true): void {
+  /** `money`: paid with the message (a charter bonus), shown with the coin. */
+  telegram(kind: Telegram['kind'], title: string, text: string, float = true, money = 0): void {
     const s = store.getState();
-    const t: Telegram = { id: this.nextId++, kind, title, text, tick: s.hud?.tick ?? 0 };
+    const t: Telegram = { id: this.nextId++, kind, title, text, tick: s.hud?.tick ?? 0, ...(money > 0 ? { money } : {}) };
     store.setState({
       telegrams: [...s.telegrams, t].slice(-MAX_TELEGRAMS),
       floating: float ? [...s.floating, t.id].slice(-3) : s.floating,
@@ -556,9 +574,58 @@ export class Session implements OnlineHost {
     window.setTimeout(() => store.setState({ notes: store.getState().notes.filter((n) => n.id !== id) }), NOTE_MS);
   }
 
-  private fail(code: number): void {
-    this.note(ERRORS[code] ?? 'That cannot be done');
+  private fail(code: number, op?: Op, a = 0): void {
+    this.note(this.explain(code, op, a));
     this.sound('error');
+  }
+
+  /** What went wrong and what to do about it, short enough for the cursor note. */
+  private explain(code: number, op?: Op, a = 0): string {
+    const money = short(this.own?.hud().money ?? 0);
+    if (op === Op.place) {
+      const kind = a as Kind;
+      const name = KIND_NAME[kind] ?? 'That';
+      const info = store.getState().kinds.find((k) => k.kind === kind);
+      switch (code) {
+        case -2: {
+          const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+          return `Tile is occupied: remove it with ${touch ? 'a long press' : 'right click'}`;
+        }
+        case -4:
+          return `${name} costs ${short(info?.cost ?? 0)}, you have ${money}.`;
+        case -5:
+          return `${name} unlocks with ${unlockLabel(kind)}`;
+        case -8:
+          return `That ${name} already faces this way`;
+        case -9: {
+          const need = info ? this.item(info.needs_item) : null;
+          if (need) return `${name} needs a ${need.name} in the warehouse: tick Keep on it in the Notebook`;
+        }
+      }
+    } else if (op === Op.patent || op === Op.license) {
+      const it = this.item(a);
+      const what = op === Op.patent ? 'patent' : 'license';
+      if (code === -4 && it) return `The ${what} costs ${short(op === Op.patent ? it.fee : it.license)}, you have ${money}.`;
+      if (code === -8) return `You already hold that ${what}`;
+      if (op === Op.patent && code === -9) return 'Make one first, then file the patent';
+      if (op === Op.patent && code === -7) return it && it.owner >= 2 ? 'A rival holds that patent: buy a license instead' : 'Raw goods and scrap cannot be patented';
+    } else if (op === Op.judge) {
+      if (code === -9) return 'The jury needs five exhibits in the Hall';
+      if (code === -5) return 'The jury sits during charter 8';
+      if (code === -7) {
+        const ex = this.exhibition();
+        return ex ? `The jury sits again in ${duration(ex.retry_in)}` : 'The jury is not ready yet';
+      }
+    } else if (code === -7 && (op === Op.rotate || op === Op.pack)) {
+      return `The Exhibition Hall cannot be ${op === Op.rotate ? 'turned' : 'packed'}`;
+    } else if (code === -7 && op === Op.configure) {
+      return 'Only a Sorter takes a filter';
+    } else if (code === -9 && op === Op.sell) {
+      return 'None of that in the warehouse';
+    } else if (code === -6 && (op === Op.acceptContract || op === Op.declineContract)) {
+      return 'That offer has gone';
+    }
+    return ERRORS[code] ?? 'That cannot be done';
   }
 
   // ── Building ─────────────────────────────────────────────────────────
@@ -571,7 +638,7 @@ export class Session implements OnlineHost {
       return -7;
     }
     const r = core.command(op, a, b, c, d);
-    if (r < 0 && !quiet) this.fail(r);
+    if (r < 0 && !quiet) this.fail(r, op, a);
     return r;
   }
 
@@ -625,10 +692,11 @@ export class Session implements OnlineHost {
     }
     this.pushUndo(group);
     if (lastError === -4 && touched > 0) {
-      this.note(`Not enough money: laid ${touched} of ${steps.length}`);
+      const cost = store.getState().kinds.find((k) => k.kind === kind)?.cost ?? 0;
+      this.note(`Laid ${touched} of ${steps.length}: each ${KIND_NAME[kind]} costs ${short(cost)}, you have ${short(this.own?.hud().money ?? 0)}.`);
       this.sound('error');
     } else if (touched === 0 && lastError < 0) {
-      this.fail(lastError);
+      this.fail(lastError, Op.place, kind);
     }
   }
 
@@ -733,7 +801,12 @@ export class Session implements OnlineHost {
     const s = store.getState();
     const memory = s.slotMemory.slice();
     if (tool !== null) memory[slotOf(tool)] = tool;
-    store.setState({ tool, slotMemory: memory, selected: tool === null ? s.selected : null });
+    store.setState({
+      tool,
+      slotMemory: memory,
+      selected: tool === null ? s.selected : null,
+      ...(tool !== null && s.fresh.includes(tool) ? { fresh: s.fresh.filter((k) => k !== tool) } : {}),
+    });
     this.input?.refresh();
     this.sound('click');
   }
@@ -810,7 +883,7 @@ export class Session implements OnlineHost {
   }
 
   keep(item: number, on: boolean): void {
-    this.command(Op.keep, item, on ? 1 : 0);
+    if (this.command(Op.keep, item, on ? 1 : 0) >= 0) this.items.delete(item);
   }
 
   sell(item: number, count = -1): void {
@@ -886,7 +959,7 @@ export class Session implements OnlineHost {
     const rec = {
       bytes: core.save(),
       at: Date.now(),
-      meta: { tutorial: this.tutorial.state(), telegrams: s.telegrams, slotMemory: s.slotMemory, camera: cam },
+      meta: { tutorial: this.tutorial.state(), telegrams: s.telegrams, slotMemory: s.slotMemory, camera: cam, fresh: s.fresh },
     };
     this.saving = this.saving
       .then(() => writeSave(rec))
@@ -972,24 +1045,29 @@ export class Session implements OnlineHost {
       return this.note(e instanceof Error ? e.message : 'That factory could not be opened');
     }
     if (this.guest) this.guest.drop();
-    else if (this.renderer && this.own) {
-      const c = this.renderer.camera;
-      this.ownCamera = { x: c.x, y: c.y, zoom: c.zoom };
-      this.saveNow();
+    else {
+      this.charterBeforeVisit = store.getState().charterOpen;
+      if (this.renderer && this.own) {
+        const c = this.renderer.camera;
+        this.ownCamera = { x: c.x, y: c.y, zoom: c.zoom };
+        this.saveNow();
+      }
     }
     this.guest = core;
+    this.items.clear();
     this.renderer?.setMap(core.map());
-    store.setState({ screen: 'game', visiting: owner, tool: null, selected: null, panel: null, hud: core.hud() });
+    store.setState({ screen: 'game', visiting: owner, tool: null, selected: null, panel: null, charterOpen: false, hud: core.hud() });
   }
 
   leaveVisit(): void {
     if (!this.guest) return;
     this.guest.drop();
     this.guest = null;
+    this.items.clear();
     if (this.own && this.map) {
       this.renderer?.setMap(this.map);
       if (this.ownCamera && this.renderer) Object.assign(this.renderer.camera, this.ownCamera);
-      store.setState({ visiting: null, selected: null, hud: this.own.hud() });
+      store.setState({ visiting: null, selected: null, charterOpen: this.charterBeforeVisit, hud: this.own.hud() });
     } else {
       store.setState({ visiting: null, selected: null, screen: 'title', hud: null });
     }

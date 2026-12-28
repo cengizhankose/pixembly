@@ -8,8 +8,8 @@ export function Contracts() {
   const rev = useGame((s) => s.rev);
   const list = useMemo(() => session.contracts(), [rev]);
   return (
-    <Drawer title="Contracts" glyph="scroll">
-      <p className="muted small">Customers pay above the market for a batch delivered through your depots. Accepted contracts take matching items first.</p>
+    <Drawer title="Contracts" glyph="contract">
+      <p className="muted small">Customers pay above the market for a batch delivered through your depots. Charter goals are filled first, then accepted contracts.</p>
       {list.length === 0 ? (
         <Empty title="No offers on the board" text="New customers write in every few minutes. A telegram tells you when one does." />
       ) : (
@@ -25,7 +25,7 @@ export function Contracts() {
                       <span className="num">{k.need}</span> × {item?.name ?? 'goods'}
                     </p>
                     <p className="muted small">
-                      for {k.customer} · {k.accepted ? 'expires in' : 'offer ends in'} <span className="num">{duration(k.expires)}</span>
+                      for {k.customer} · {k.expires < 0 ? 'no deadline' : <>offer ends in <span className="num">{duration(k.expires)}</span></>}
                     </p>
                   </div>
                   <span className="pay">

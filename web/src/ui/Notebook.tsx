@@ -40,6 +40,26 @@ function Tree({ i, seen }: { i: number; seen: ReadonlySet<number> }) {
   );
 }
 
+/** Own row so the switch follows the store at 10 Hz without re-rendering the whole list. */
+function KeepSwitch({ i }: { i: number }) {
+  useGame((s) => s.rev);
+  const visiting = useGame((s) => s.visiting);
+  const info = session.item(i);
+  if (!info || visiting) return null;
+  return (
+    <label className="nb-keep">
+      <span className="toggle">
+        <input type="checkbox" checked={info.keep} onChange={(e) => session.keep(i, e.target.checked)} />
+        <span aria-hidden="true" />
+      </span>
+      <span>
+        <span className="nb-keep-title">Keep</span>
+        <span className="muted small">Depots store up to 200 instead of selling, for trades, contracts and buildings.</span>
+      </span>
+    </label>
+  );
+}
+
 export function Notebook() {
   const slowRev = useGame((s) => s.slowRev);
   const kinds = useGame((s) => s.kinds);
@@ -120,10 +140,11 @@ export function Notebook() {
                   {sel.owner === 1 ? ' · your patent' : sel.owner >= 2 ? ' · a rival holds the patent' : ''}
                 </p>
                 <p className="small">
-                  Price <Money value={sel.price} /> · made <span className="num">{short(sel.made)}</span> · in stock <span className="num">{short(sel.stock)}</span>
+                  Price <Money value={sel.price} /> · {sel.raw ? 'dug' : sel.made ? 'made' : 'not made yet'} · in the warehouse <span className="num">{short(sel.stock)}</span>
                 </p>
               </div>
             </div>
+            <KeepSwitch i={sel.i} />
 
             <h4>How it is made</h4>
             <ul className="tree">

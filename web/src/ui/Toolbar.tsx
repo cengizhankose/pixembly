@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { KindInfo } from '../core/core';
-import { NONE, type Kind } from '../core/ids';
+import { Kind, NONE } from '../core/ids';
 import { short } from '../game/format';
 import { session } from '../game/session';
 import { DIR_NAME, KIND_NAME, SLOTS, isPath, unlockLabel, UNLOCKED_BY } from '../game/slots';
@@ -23,11 +23,11 @@ function Cost({ k }: { k: KindInfo | undefined }) {
 }
 
 /** One variant in the slim row: an icon; the chosen one adds its name and price, locked ones a lock. */
-function Variant({ kind, kinds, active }: { kind: Kind; kinds: readonly KindInfo[]; active: boolean }) {
+function Variant({ kind, kinds, active, fresh }: { kind: Kind; kinds: readonly KindInfo[]; active: boolean; fresh: boolean }) {
   const k = info(kinds, kind);
   const locked = !k?.unlocked;
   const price = !k ? '' : k.crated > 0 ? ', free from a crate' : `, ${short(k.cost)} pounds`;
-  const label = locked ? `${KIND_NAME[kind]}: unlocks with ${unlockLabel(kind)}` : `${KIND_NAME[kind]}${price}`;
+  const label = locked ? `${KIND_NAME[kind]}: unlocks with ${unlockLabel(kind)}` : `${KIND_NAME[kind]}${price}${fresh ? ', new' : ''}`;
   return (
     <button
       type="button"
@@ -39,6 +39,7 @@ function Variant({ kind, kinds, active }: { kind: Kind; kinds: readonly KindInfo
       onClick={() => session.chooseKind(kind)}
     >
       <KindIcon kind={kind} size={32} />
+      {fresh && <span className="new-dot" aria-hidden="true" />}
       {locked && (
         <span className="variant-lock">
           <Glyph name="lock" size={10} />
@@ -65,7 +66,11 @@ export function Toolbar() {
   const memory = useGame((s) => s.slotMemory);
   const kinds = useGame((s) => s.kinds);
   const tutorialSlot = useGame((s) => s.tutorial?.slot ?? null);
+  const tutorialOn = useGame((s) => s.tutorial !== null);
   const visiting = useGame((s) => s.visiting);
+  const fresh = useGame((s) => s.fresh);
+  // The extractor names the deposit under the cursor, so ore can be told apart without hovering elsewhere.
+  const deposit = useGame((s) => (s.tool === Kind.extractor && s.hover ? s.hover.deposit : null));
 
   const activeSlot = tool === null ? -1 : SLOTS.findIndex((s) => s.includes(tool));
   const flyout = activeSlot >= 0 && SLOTS[activeSlot]!.length > 1 ? SLOTS[activeSlot]! : null;
@@ -116,33 +121,36 @@ export function Toolbar() {
           style={place ? { left: place.left, bottom: place.bottom } : { visibility: 'hidden' }}
         >
           {flyout.map((k) => (
-            <Variant key={k} kind={k} kinds={kinds} active={k === tool} />
+            <Variant key={k} kind={k} kinds={kinds} active={k === tool} fresh={fresh.includes(k)} />
           ))}
         </div>
       )}
-      <div className="tool-hint" aria-live="polite">
-        {tool === null ? (
-          <>
-            <span className="key-hint">Pick a building with 1–8. Click a building to inspect it.</span>
-            <span className="touch-hint">Tap a building to inspect it.</span>
-          </>
-        ) : (
-          <>
-            <span>
-              <strong>{KIND_NAME[tool]}</strong> facing {DIR_NAME[dir]}
-              {isPath(tool) ? ' · drag to lay a line' : ''}
-              {toolInfo && toolInfo.needs_item !== NONE ? ` · uses one ${session.item(toolInfo.needs_item)?.name ?? 'item'}` : ''}
-              {canCycle && <span className="key-hint"> · {activeSlot + 1} again for the next</span>}
-            </span>
-            <button type="button" className="btn metal tiny" aria-label="Rotate (R)" onClick={() => session.rotateTool(false)}>
-              <Glyph name="rotate" size={10} /> Rotate
-            </button>
-            <button type="button" className="btn metal tiny" aria-label="Put the tool away (Esc)" onClick={() => session.setTool(null)}>
-              Done
-            </button>
-          </>
-        )}
-      </div>
+      {(tool !== null || tutorialOn) && (
+        <div className="tool-hint" aria-live="polite">
+          {tool === null ? (
+            <>
+              <span className="key-hint">Pick a building with 1–8. Click a building to inspect it.</span>
+              <span className="touch-hint">Tap a building to inspect it.</span>
+            </>
+          ) : (
+            <>
+              <span>
+                <strong>{KIND_NAME[tool]}</strong> facing {DIR_NAME[dir]}
+                {deposit !== null && (deposit >= 0 ? <> · on <strong>{session.item(deposit)?.name ?? 'a deposit'}</strong></> : ' · no deposit here')}
+                {isPath(tool) ? ' · drag to lay a line' : ''}
+                {toolInfo && toolInfo.needs_item !== NONE ? ` · uses one ${session.item(toolInfo.needs_item)?.name ?? 'item'}` : ''}
+                {canCycle && <span className="key-hint"> · {activeSlot + 1} again for the next</span>}
+              </span>
+              <button type="button" className="btn metal tiny" aria-label="Rotate (R)" onClick={() => session.rotateTool(false)}>
+                <Glyph name="rotate" size={10} /> Rotate
+              </button>
+              <button type="button" className="btn metal tiny" aria-label="Put the tool away (Esc)" onClick={() => session.setTool(null)}>
+                Done
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <div ref={bar} className="toolbar panel" role="toolbar" aria-label="Buildings">
         {SLOTS.map((slot, i) => {
           const remembered = tool !== null && slot.includes(tool) ? tool : memory[i]!;
@@ -151,6 +159,7 @@ export function Toolbar() {
           const locked = !k?.unlocked;
           const active = i === activeSlot;
           const crated = slot.reduce((n, kind) => n + (info(kinds, kind)?.crated ?? 0), 0);
+          const isNew = slot.some((kind) => fresh.includes(kind));
           return (
             <button
               key={i}
@@ -160,11 +169,12 @@ export function Toolbar() {
               type="button"
               className={`tool${active ? ' active' : ''}${locked ? ' locked' : ''}${tutorialSlot === i ? ' guide' : ''}`}
               aria-pressed={active}
-              aria-label={`${i + 1}: ${KIND_NAME[shown]}${locked ? `, locked: unlocks with ${unlockLabel(shown)}` : ''}${slot.length > 1 ? `, ${slot.length} variants` : ''}`}
+              aria-label={`${i + 1}: ${KIND_NAME[shown]}${locked ? `, locked: unlocks with ${unlockLabel(shown)}` : ''}${slot.length > 1 ? `, ${slot.length} variants` : ''}${isNew ? ', something new' : ''}`}
               title={locked ? `Unlocks with ${unlockLabel(shown)}` : KIND_NAME[shown]}
               onClick={() => session.pressSlot(i)}
             >
               <span className="hotkey num">{i + 1}</span>
+              {isNew && <span className="new-dot" aria-hidden="true" />}
               {slot.length > 1 && (
                 <span className="dots" aria-hidden="true">
                   {slot.map((v) => (
@@ -177,7 +187,8 @@ export function Toolbar() {
               {locked ? (
                 <span className="tool-lock">
                   <Glyph name="lock" size={10} />
-                  Charter {UNLOCKED_BY[shown]}
+                  <span className="lock-word">Charter </span>
+                  <span className="num">{UNLOCKED_BY[shown]}</span>
                 </span>
               ) : (
                 <Cost k={k} />

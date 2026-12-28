@@ -126,7 +126,7 @@ there, -7 not allowed, -8 already done, -9 missing item, -10 bad argument.
 |---|---|
 | 1 building at `arg = y * 256 + x` | `{id,kind,x,y,dir,status,progress,recipe:{out,a,b}|null,buffer:[{item,n}],out:[item],filter,boosted,fuel}` or `null` |
 | 2 kinds | `[{kind,name,cost,unlocked,needs_item,crated}]` (`needs_item` NONE when nothing is needed) |
-| 20 item | `{i,key(hex string),name,shape,colors:[3],tier,value,price,demand,raw,scrap,curated,machine,a,b,owner,made,stock,fee,license}`; `owner` 0 none, 1 you, 2..4 rivals |
+| 20 item | `{i,key(hex string),name,shape,colors:[3],tier,value,price,demand,raw,scrap,curated,machine,a,b,owner,made,stock,keep,fee,license,licensed,patentable}`; `owner` 0 none, 1 you, 2..4 rivals; `made` and `keep` are booleans |
 | 21 warehouse | `[{item,n,keep}]` |
 | 22 inventions | item indices, newest first |
 | 23 charter | `{n,title,text,goals:[{label,item,have,need}],unlocks:[kind],bonus}` |

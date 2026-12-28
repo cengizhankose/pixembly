@@ -34,7 +34,7 @@ for (const seed of seeds) {
   };
   const bot = new Bot(hands);
   try {
-    await bot.play();
+    await bot.play(Number(process.argv[3] ?? 240));
     const h = core.hud();
     console.log(`seed ${seed}: won at minute ${(h.tick / 1200).toFixed(1)}; charters at ${bot.milestones.map((m) => m.minute).join(', ')}`);
   } catch (e) {
@@ -42,6 +42,7 @@ for (const seed of seeds) {
     const h = core.hud();
     console.log(`seed ${seed}: FAILED at minute ${(h.tick / 1200).toFixed(1)}, charter ${h.charter}, money ${Math.round(h.money)}: ${(e as Error).message}`);
     console.log(JSON.stringify(core.query(Query.charter).goals));
+    await Bun.write(`/tmp/pixembly-stuck-${seed}.save`, core.save());
   }
   const save = core.save();
   const again = Core.load(wasm, save);

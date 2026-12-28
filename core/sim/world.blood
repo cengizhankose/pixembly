@@ -141,7 +141,11 @@ pub fn World.next_to(w: World, b: u32, dir: u32) -> u32 {
 // ── Construction ───────────────────────────────────────────────────────────
 
 pub fn World.new(seed: u32) -> World {
-    let w = World.blank(seed, Catalog.new(), Economy.new(seed))
+    let cat = Catalog.new()
+    let eco = Economy.new(seed)
+    // The first charter must read right before the first tick: the game can open paused.
+    ec_resolve_goals(mut eco, cat)
+    let w = World.blank(seed, move cat, move eco)
     w.generate()
     w
 }

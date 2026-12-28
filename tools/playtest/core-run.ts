@@ -45,6 +45,7 @@ for (const seed of seeds) {
     await Bun.write(`/tmp/pixembly-stuck-${seed}.save`, core.save());
   }
   const save = core.save();
+  if (process.env.KEEP) await Bun.write(`${process.env.KEEP}/seed-${seed}.pixembly`, save);
   const again = Core.load(wasm, save);
   core.step(500);
   again.step(500);

@@ -11,6 +11,7 @@ name=$(basename "$script" .ts)
 remote=dev/pixembly-playtest
 ssh -o BatchMode=yes "$host" "mkdir -p $remote/web/src $remote/tools"
 rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/web/dist" "$host:$remote/web/"
+[ ! -f "$root/.playtest/saves/late.pixembly" ] || rsync -a -e 'ssh -o BatchMode=yes' "$root/.playtest/saves/late.pixembly" "$host:$remote/web/dist/"
 rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/web/src/core" "$host:$remote/web/src/"
 rsync -a --delete -e 'ssh -o BatchMode=yes' "$root/tools/playtest" "$host:$remote/tools/"
 status=0

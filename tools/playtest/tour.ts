@@ -36,7 +36,7 @@ const shot = (name: string) => t.shot(`${out}/${String(++n).padStart(2, '0')}-${
 const overflow = () =>
   t.eval<string[]>(`[...document.querySelectorAll('.panel, .drawer, [role=dialog], button')].filter((e) => {
     const r = e.getBoundingClientRect();
-    return r.width && (r.right > innerWidth + 1 || r.left < -1 || r.bottom > innerHeight + 1 || r.top < -1) && !e.closest('[class*=scroll], .drawer-body, .list');
+    return r.width && (r.right > innerWidth + 1 || r.left < -1 || r.bottom > innerHeight + 1 || r.top < -1) && !(function scrolls(p) { return !!p && (/auto|scroll/.test(getComputedStyle(p).overflowY + getComputedStyle(p).overflowX) || scrolls(p.parentElement)); })(e.parentElement);
   }).map((e) => e.className + ' ' + (e.getAttribute('aria-label') ?? e.textContent ?? '').slice(0, 30)).slice(0, 6)`);
 
 await shot('factory');

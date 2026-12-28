@@ -73,6 +73,11 @@ export class Tab {
     const tab = new Tab(ws, id, { width, height, deviceScaleFactor: 1, mobile });
     await Promise.all(['Page.enable', 'Runtime.enable', 'Log.enable'].map((m) => tab.send(m)));
     await tab.send('Emulation.setDeviceMetricsOverride', tab.metrics);
+    if (mobile) {
+      await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      const features = [{ name: 'hover', value: 'none' }, { name: 'pointer', value: 'coarse' }];
+      await tab.send('Emulation.setEmulatedMedia', { features });
+    }
     // Keeps requestAnimationFrame running while the display is locked or the window is covered.
     await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await tab.send('Page.bringToFront');

@@ -100,7 +100,9 @@ export interface Rival {
   color: number;
   patents: number;
   score: number;
+  /** Item the firm works on, or NONE. */
   target: number;
+  /** Percent, 0..100. */
   progress: number;
 }
 export interface Exhibition {
@@ -109,6 +111,8 @@ export interface Exhibition {
   rival_scores: number[];
   ready: boolean;
   won: boolean;
+  /** Ticks until the jury can be called again after a loss. */
+  retry_in: number;
 }
 export interface Stats {
   played_ticks: number;

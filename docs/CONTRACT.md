@@ -131,8 +131,8 @@ there, -7 not allowed, -8 already done, -9 missing item, -10 bad argument.
 | 22 inventions | item indices, newest first |
 | 23 charter | `{n,title,text,goals:[{label,item,have,need}],unlocks:[kind]}` |
 | 24 contracts | `[{slot,customer,item,need,have,pay,accepted,expires}]` |
-| 25 rivals | `[{id,name,firm,color,patents,score,target,progress}]` |
-| 26 exhibition | `{exhibits:[item],score,rival_scores:[3],ready,won}` |
+| 25 rivals | `[{id,name,firm,color,patents,score,target,progress}]` (percent) |
+| 26 exhibition | `{exhibits:[item],score,rival_scores:[3],ready,won,retry_in}` (ticks) |
 | 27 stats | `{played_ticks,earned,royalties,delivered,best_item,series:[..]}` |
 
 ### Events (`type, a, b, c, d, e`)

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Kind } from '../core/ids';
-import { short } from '../game/format';
+import { duration, short } from '../game/format';
 import { session } from '../game/session';
 import { useGame } from '../game/store';
 import { Drawer, Empty, ItemIcon } from './common';
@@ -73,11 +73,13 @@ export function ExhibitionPanel() {
         <p className="win-note">The jury awarded you the Great Exhibition.</p>
       ) : (
         <>
-          <button type="button" data-judge className="btn orange big wide" disabled={!ex.ready} onClick={() => session.judge()}>
+          <button type="button" data-judge className="btn orange big wide" disabled={!ex.ready || ex.retry_in > 0} onClick={() => session.judge()}>
             Call the jury
           </button>
           <p className="muted small">
-            {ex.ready
+            {ex.retry_in > 0
+              ? `The jury returns in ${duration(ex.retry_in)}. Swap in finer exhibits meanwhile.`
+              : ex.ready
               ? ex.score > best
                 ? 'Your hall leads. The jury is ready when you are.'
                 : 'A rival scores higher. Swap in finer exhibits before calling, or risk it.'

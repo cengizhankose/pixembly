@@ -90,9 +90,9 @@ export function PatentOffice() {
                   {target ? (
                     <>
                       <p className="small">
-                        Working on <strong>{target.name}</strong> <span className="num">{Math.round(r.progress * 100)}%</span>
+                        Working on <strong>{target.name}</strong> <span className="num">{Math.round(r.progress)}%</span>
                       </p>
-                      <Bar value={r.progress} label={`${r.firm} progress on ${target.name}`} tone="metal" />
+                      <Bar value={r.progress / 100} label={`${r.firm} progress on ${target.name}`} tone="metal" />
                     </>
                   ) : (
                     <p className="small muted">Between projects.</p>

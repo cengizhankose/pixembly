@@ -177,6 +177,8 @@ priv fn ec_q_item(e: Economy, c: Catalog, i: u32, mut out: std.bytes.Bytes) {
     ec_json_bool(mut out, i < RAW_COUNT || (it.machine == 0 && !it.scrap))
     out.push_str(",\"scrap\":")
     ec_json_bool(mut out, it.scrap)
+    out.push_str(",\"curated\":")
+    ec_json_bool(mut out, i < c.curated())
     ec_key_u(mut out, ",\"machine\":", it.machine.to_u64())
     ec_key_u(mut out, ",\"a\":", it.a.to_u64())
     ec_key_u(mut out, ",\"b\":", it.b.to_u64())
@@ -277,8 +279,12 @@ priv fn ec_q_contracts(e: Economy, mut out: std.bytes.Bytes) {
         ec_key_u(mut out, ",\"pay\":", ct.unit.saturating_mul(ct.need.to_u64()) / 1000)
         out.push_str(",\"accepted\":")
         ec_json_bool(mut out, ct.accepted)
-        let left: u64 = if ct.accepted || ct.until <= e.tick { 0 } else { ct.until - e.tick }
-        ec_key_u(mut out, ",\"expires\":", left)
+        // An accepted contract has no deadline.
+        if ct.accepted {
+            out.push_str(",\"expires\":-1")
+        } else {
+            ec_key_u(mut out, ",\"expires\":", if ct.until > e.tick { ct.until - e.tick } else { 0 })
+        }
         out.push_byte('}')
     }
     out.push_byte(']')

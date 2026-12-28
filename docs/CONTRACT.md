@@ -126,11 +126,11 @@ there, -7 not allowed, -8 already done, -9 missing item, -10 bad argument.
 |---|---|
 | 1 building at `arg = y * 256 + x` | `{id,kind,x,y,dir,status,progress,recipe:{out,a,b}|null,buffer:[{item,n}],out:[item],filter,boosted,fuel}` or `null` |
 | 2 kinds | `[{kind,name,cost,unlocked,needs_item,crated}]` (`needs_item` NONE when nothing is needed) |
-| 20 item | `{i,key(hex string),name,shape,colors:[3],tier,value,price,demand,raw,scrap,machine,a,b,owner,made,stock,fee,license}`; `owner` 0 none, 1 you, 2..4 rivals |
+| 20 item | `{i,key(hex string),name,shape,colors:[3],tier,value,price,demand,raw,scrap,curated,machine,a,b,owner,made,stock,fee,license}`; `owner` 0 none, 1 you, 2..4 rivals |
 | 21 warehouse | `[{item,n,keep}]` |
 | 22 inventions | item indices, newest first |
-| 23 charter | `{n,title,text,goals:[{label,item,have,need}],unlocks:[kind]}` |
-| 24 contracts | `[{slot,customer,item,need,have,pay,accepted,expires}]` |
+| 23 charter | `{n,title,text,goals:[{label,item,have,need}],unlocks:[kind],bonus}` |
+| 24 contracts | `[{slot,customer,item,need,have,pay,accepted,expires}]` (expires -1 once accepted) |
 | 25 rivals | `[{id,name,firm,color,patents,score,target,progress}]` (percent) |
 | 26 exhibition | `{exhibits:[item],points:[n],score,rival_scores:[3],ready,won,retry_in}`; `points` has one number per exhibit, same order (25 per tier plus 3 x sqrt(value)); `score` adds 8% per family beyond the first; `retry_in` in ticks |
 | 27 stats | `{played_ticks,earned,royalties,delivered,best_item,series:[..]}` |

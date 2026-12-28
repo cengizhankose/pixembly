@@ -33,6 +33,8 @@ export interface ItemInfo {
   demand: number;
   raw: boolean;
   scrap: boolean;
+  /** Written by hand; false for items the invention engine made up. */
+  curated: boolean;
   machine: number;
   a: number;
   b: number;
@@ -83,6 +85,8 @@ export interface Charter {
   text: string;
   goals: { label: string; item: number; have: number; need: number }[];
   unlocks: Kind[];
+  /** Coins paid on completion. */
+  bonus: number;
 }
 export interface Contract {
   slot: number;
@@ -92,7 +96,7 @@ export interface Contract {
   have: number;
   pay: number;
   accepted: boolean;
-  /** Ticks left. */
+  /** Ticks left on an offer, -1 once accepted (no deadline). */
   expires: number;
 }
 export interface Rival {

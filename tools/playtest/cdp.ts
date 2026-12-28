@@ -13,6 +13,41 @@ interface Reply {
   error?: { message: string };
 }
 
+async function plainPage(): Promise<string> {
+  const res = await fetch(`${ENDPOINT}/json/new?${encodeURIComponent('about:blank')}`, { method: 'PUT' });
+  return ((await res.json()) as { id: string }).id;
+}
+
+/** The browser connection has to stay open: closing it disposes the storage of its pages. */
+let browser: Promise<(method: string, params?: Params) => Promise<Params>> | undefined;
+function browserCall(): NonNullable<typeof browser> {
+  browser ??= (async () => {
+    const { webSocketDebuggerUrl } = (await (await fetch(`${ENDPOINT}/json/version`)).json()) as { webSocketDebuggerUrl: string };
+    const ws = new WebSocket(webSocketDebuggerUrl);
+    await new Promise<void>((ok) => (ws.onopen = () => ok()));
+    const waiting = new Map<number, (r: Reply) => void>();
+    ws.onmessage = (m) => {
+      const r = JSON.parse(String(m.data)) as Reply;
+      if (r.id !== undefined) waiting.get(r.id)?.(r);
+    };
+    let next = 1;
+    return (method: string, params: Params = {}) =>
+      new Promise<Params>((ok, no) => {
+        const id = next++;
+        waiting.set(id, (r) => (r.error ? no(new Error(r.error.message)) : ok(r.result ?? {})));
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+  })();
+  return browser;
+}
+
+async function isolatedPage(): Promise<string> {
+  const call = await browserCall();
+  const { browserContextId } = await call('Target.createBrowserContext', { disposeOnDetach: true });
+  const { targetId } = await call('Target.createTarget', { url: 'about:blank', browserContextId });
+  return targetId as string;
+}
+
 export class Tab {
   private next = 1;
   private readonly waiting = new Map<number, { ok(r: Params): void; no(e: Error): void }>();
@@ -27,15 +62,15 @@ export class Tab {
     ws.onmessage = (m) => this.receive(JSON.parse(String(m.data)) as Reply);
   }
 
-  static async open(url: string, width = 1440, height = 900, mobile = false): Promise<Tab> {
-    const res = await fetch(`${ENDPOINT}/json/new?${encodeURIComponent('about:blank')}`, { method: 'PUT' });
-    const info = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
-    const ws = new WebSocket(info.webSocketDebuggerUrl);
+  /** `isolated` gives the tab its own storage, like a second player on another computer. */
+  static async open(url: string, width = 1440, height = 900, mobile = false, isolated = false): Promise<Tab> {
+    const id = isolated ? await isolatedPage() : await plainPage();
+    const ws = new WebSocket(`${ENDPOINT.replace('http', 'ws')}/devtools/page/${id}`);
     await new Promise<void>((ok, no) => {
       ws.onopen = () => ok();
       ws.onerror = () => no(new Error('DevTools socket failed'));
     });
-    const tab = new Tab(ws, info.id, { width, height, deviceScaleFactor: 1, mobile });
+    const tab = new Tab(ws, id, { width, height, deviceScaleFactor: 1, mobile });
     await Promise.all(['Page.enable', 'Runtime.enable', 'Log.enable'].map((m) => tab.send(m)));
     await tab.send('Emulation.setDeviceMetricsOverride', tab.metrics);
     // Keeps requestAnimationFrame running while the display is locked or the window is covered.

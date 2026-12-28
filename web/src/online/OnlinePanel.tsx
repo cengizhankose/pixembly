@@ -283,7 +283,7 @@ function Factories() {
                     <span className="ol-main">
                       <span className="ol-strong">{f.name}{f.mine && <span className="ol-tag">You</span>}</span>
                       <span className="ol-muted">
-                        <Glyph name="stamp" size={10} /> {f.patents} world patents · <Glyph name="star" size={10} /> {likes} likes
+                        <Glyph name="stamp" size={10} /> {f.patents} world patents · <Glyph name="star" size={10} /> {likes} {likes === 1 ? 'like' : 'likes'}
                         {f.snapshotAt !== null && ` · shared ${ago(f.snapshotAt)}`}
                       </span>
                     </span>

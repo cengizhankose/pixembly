@@ -94,8 +94,13 @@ const hands: Hands = {
     return ok ? 0 : -7;
   },
   async judge() {
-    const ok = await inPanel('e', 'exhibition', '[data-judge]');
-    return ok ? 0 : -7;
+    if ((await tab.eval<string | null>(`${G}.panel`)) !== 'exhibition') await tab.key('e');
+    await tab.until(`${G}.panel === 'exhibition' && document.querySelector('[data-judge]:not([disabled])')`, 5000);
+    await shot('before-the-jury');
+    await tab.clickOn('[data-judge]');
+    await Bun.sleep(2500);
+    await shot('verdict');
+    return 0;
   },
   async wait(ticks) {
     const from = await tab.eval<number>(`${G}.hud.tick`);

@@ -1,0 +1,227 @@
+/// Commands that change the factory, and the tick.
+namespace pix
+
+pub const OP_PLACE: u32 = 1
+pub const OP_REMOVE: u32 = 2
+pub const OP_ROTATE: u32 = 3
+pub const OP_CONFIGURE: u32 = 4
+pub const OP_PACK: u32 = 36
+
+priv const DT_REMOVE: u32 = 0
+priv const DT_PACK: u32 = 1
+priv const DT_REPLACE: u32 = 2
+
+/// One tick: machines put out and take in, then belts move downstream first, then the economy.
+pub fn World.step(mut w: World) {
+    sm_machines(mut w)
+    sm_belts(mut w)
+    w.eco.step(mut w.cat)
+    w.tick += 1
+    if w.tick % SM_ASSET_PERIOD == 0 { w.eco.asset_value(w.assets) }
+}
+
+/// Every mutation: 1..4 and 36 here, everything else to the economy.
+pub fn World.command(mut w: World, op: u32, a: i32, b: i32, c: i32, d: i32) -> i32 {
+    if op == OP_PLACE { return w.place(a, b, c, d, false) }
+    if op == OP_REMOVE { return w.remove(a, b, DT_REMOVE) }
+    if op == OP_ROTATE { return w.rotate(a, b, c) }
+    if op == OP_CONFIGURE { return w.configure(a, b, c) }
+    if op == OP_PACK { return w.remove(a, b, DT_PACK) }
+    w.eco.command(mut w.cat, op, a, b, c, d)
+}
+
+/// What a building is worth to the player: its price, also when it came out of a crate.
+priv fn sm_value(w: World, b: u32) -> u64 {
+    if w.flags[b] & BF_CRATED != 0 { Economy.cost(w.k[b].to_u32()) } else { w.paid[b].to_u64() }
+}
+
+/// Places a building, or with `dry` only says whether it could (the same code either way).
+/// A belt kind over another belt kind replaces it and keeps its items where they fit.
+pub fn World.place(mut w: World, kind: i32, x: i32, y: i32, dir: i32, dry: bool) -> i32 {
+    if kind < 1 || kind >= KIND_COUNT.to_i32() || dir < 0 || dir > 3 { return ERR_ARGUMENT }
+    let k = kind.to_u32()
+    let s = sm_size(k)
+    if x < 0 || y < 0 || x > 256 - s || y > 256 - s { return ERR_BOUNDS }
+    if !w.eco.unlocked(k) { return ERR_LOCKED }
+    let old: u32 = NONE
+    for yy in y..y + s {
+        for xx in x..x + s {
+            let o = w.at(xx, yy)
+            if o == NONE { continue }
+            if s == 1 && sm_is_conv(k) && sm_is_conv(w.k[o].to_u32()) {
+                if w.k[o].to_u32() == k && w.d[o].to_i32() == dir { return ERR_ALREADY }
+                old = o
+            } else {
+                return ERR_OCCUPIED
+            }
+        }
+    }
+    if k == K_EXTRACTOR && w.deposit[sm_ti(x, y)] == 0 { return ERR_DEPOSIT }
+    let crated = w.eco.crated(k) > 0
+    let need: u32 = NONE
+    let cost: u64 = 0
+    if !crated {
+        need = Economy.needs_item(w.cat, k)
+        if need != NONE && w.eco.stock(need) == 0 { return ERR_MISSING }
+        cost = Economy.cost(k)
+        let back: u64 = if old != NONE && w.flags[old] & BF_CRATED == 0 { w.paid[old].to_u64() } else { 0 }
+        if w.eco.money() + back < cost { return ERR_MONEY }
+    }
+    if dry { return 0 }
+
+    // Carry the items of a replaced conveyor over.
+    let items: [u32; 12] = [NONE; 12]
+    let poss: [u8; 12] = [0; 12]
+    let auxs: [u8; 12] = [0; 12]
+    let carried: u64 = 0
+    if old != NONE {
+        let base = w.lb[old].to_u64()
+        carried = w.ln[old].to_u64()
+        for i in 0..carried {
+            items[i] = w.pi[base + i]
+            poss[i] = w.pp[base + i]
+            auxs[i] = w.pa[base + i]
+        }
+        w.ln[old] = 0
+        let _ = w.remove(x, y, DT_REPLACE)
+    }
+
+    let flags: u8 = 0
+    let paid: u32 = 0
+    if crated {
+        let _ = w.eco.uncrate(k)
+        flags = BF_CRATED
+    } else {
+        if need != NONE {
+            let _ = w.eco.take(need, 1)
+            flags = BF_CONSUMED
+        }
+        let _ = w.eco.spend(cost)
+        paid = std.num.min(cost, 0xffff_ffffu64).to_u32()
+    }
+    let b = sm_new_slot(mut w)
+    w.k[b] = k.to_u8()
+    w.d[b] = dir.to_u8()
+    w.bx[b] = x.to_u8()
+    w.by[b] = y.to_u8()
+    w.id[b] = w.next_id
+    w.next_id += 1
+    w.paid[b] = paid
+    w.flags[b] = flags
+    w.count += 1
+    for yy in y..y + s {
+        for xx in x..x + s { w.tile[sm_ti(xx, yy)] = b }
+    }
+    if sm_is_conv(k) {
+        sm_alloc_lane(mut w, b, sm_cap_of(k))
+        w.le[b] = SM_UNIT.to_u8()
+        if k == K_TUNNEL {
+            sm_pair(mut w, b)
+            if w.pair[b] != NONE { sm_refresh_at(mut w, w.pair[b]) }
+        }
+        let cap = sm_cap_of(k).to_u64()
+        let router = sm_is_router(k)
+        for i in 0..carried {
+            if poss[i] <= w.le[b] && w.ln[b].to_u64() < cap {
+                let a = if router { auxs[i] & (AUX_ROUTE | AUX_PRED) } else { auxs[i] & ~AUX_ROUTE }
+                let n = w.ln[b].to_u32()
+                sm_lane_insert(mut w, b, n, items[i], poss[i].to_u32(), a)
+            } else {
+                sm_to_warehouse(mut w, items[i], 1)
+            }
+        }
+    }
+    if k == K_EXTRACTOR { w.ma[b] = (w.deposit[sm_ti(x, y)] - 1).to_u32() }
+    if k == K_DRIVE { w.status[b] = ST_NO_FUEL }
+    sm_refresh(mut w, x, y, x + s - 1, y + s - 1)
+    w.assets += sm_value(w, b)
+    w.eco.asset_value(w.assets)
+    w.eco.emit(EV_BUILT, kind, x, y, 0, 0)
+    w.id[b].to_i32()
+}
+
+priv fn sm_refresh_at(mut w: World, b: u32) {
+    let x = w.bx[b].to_i32()
+    let y = w.by[b].to_i32()
+    sm_refresh(mut w, x, y, x, y)
+}
+
+/// Removes the building covering (x, y). Remove refunds what was paid (a crated machine goes back
+/// to its crate) and returns a consumed item; pack only crates it. Held items go to the warehouse.
+pub fn World.remove(mut w: World, x: i32, y: i32, how: u32) -> i32 {
+    let b = w.at(x, y)
+    if b == NONE { return ERR_NOTHING }
+    let k = w.k[b].to_u32()
+    if how == DT_PACK && k == K_HALL { return ERR_FORBIDDEN }
+    let ox = w.bx[b].to_i32()
+    let oy = w.by[b].to_i32()
+    let s = sm_size(k)
+    let partner = w.pair[b]
+    if k == K_TUNNEL { sm_unpair(mut w, b) }
+    if k == K_DRIVE && w.mp[b] > 0 { sm_cover(mut w, b, false) }
+    let items: [u32; 16] = [NONE; 16]
+    let ns: [u32; 16] = [0; 16]
+    let c = sm_held(w, b, mut items, mut ns)
+    for i in 0..c { sm_to_warehouse(mut w, items[i], ns[i]) }
+    w.assets -= std.num.min(w.assets, sm_value(w, b))
+    if how == DT_PACK || w.flags[b] & BF_CRATED != 0 {
+        w.eco.crate(k)
+    } else {
+        w.eco.refund(w.paid[b].to_u64())
+        if w.flags[b] & BF_CONSUMED != 0 {
+            let need = Economy.needs_item(w.cat, k)
+            if need != NONE { w.eco.store(w.cat, need, 1) }
+        }
+    }
+    for yy in oy..oy + s {
+        for xx in ox..ox + s { w.tile[sm_ti(xx, yy)] = NONE }
+    }
+    sm_free_lane(mut w, b)
+    sm_reset_slot(mut w, b)
+    w.freeslots.push(b)
+    w.count -= 1
+    if partner != NONE { sm_refresh_at(mut w, partner) }
+    if how == DT_REPLACE { return 0 }
+    sm_refresh(mut w, ox, oy, ox + s - 1, oy + s - 1)
+    w.eco.asset_value(w.assets)
+    w.eco.emit(EV_REMOVED, k.to_i32(), ox, oy, 0, 0)
+    0
+}
+
+/// Turns a building to `dir`, or clockwise for -1. Items stay where they are.
+pub fn World.rotate(mut w: World, x: i32, y: i32, dir: i32) -> i32 {
+    let b = w.at(x, y)
+    if b == NONE { return ERR_NOTHING }
+    if dir < -1 || dir > 3 { return ERR_ARGUMENT }
+    let k = w.k[b].to_u32()
+    if k == K_HALL { return ERR_FORBIDDEN }
+    let nd: u32 = if dir == -1 { sm_right(w.d[b].to_u32()) } else { dir.to_u32() }
+    if k == K_TUNNEL {
+        let partner = w.pair[b]
+        sm_unpair(mut w, b)
+        w.d[b] = nd.to_u8()
+        sm_pair(mut w, b)
+        sm_spill(mut w, b, w.le[b].to_u32())
+        if partner != NONE { sm_refresh_at(mut w, partner) }
+        if w.pair[b] != NONE { sm_refresh_at(mut w, w.pair[b]) }
+    } else {
+        w.d[b] = nd.to_u8()
+    }
+    sm_refresh_at(mut w, b)
+    w.eco.emit(EV_ROTATED, w.bx[b].to_i32(), w.by[b].to_i32(), 0, 0, 0)
+    0
+}
+
+/// Sets a sorter's filter; -1 clears it.
+pub fn World.configure(mut w: World, x: i32, y: i32, item: i32) -> i32 {
+    let b = w.at(x, y)
+    if b == NONE { return ERR_NOTHING }
+    if w.k[b].to_u32() != K_SORTER { return ERR_FORBIDDEN }
+    if item == -1 {
+        w.ma[b] = NONE
+        return 0
+    }
+    if item < 0 || item.to_u32() >= w.cat.len() { return ERR_ARGUMENT }
+    w.ma[b] = item.to_u32()
+    0
+}

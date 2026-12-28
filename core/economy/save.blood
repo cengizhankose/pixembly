@@ -2,7 +2,7 @@
 namespace pix
 
 pub const EC_MAGIC: u32 = 0x4345_5850
-pub const EC_SAVE_VERSION: u32 = 1
+pub const EC_SAVE_VERSION: u32 = 2
 
 pub fn Economy.write(e: Economy, mut out: std.bytes.Bytes) {
     out.push_u32_le(EC_MAGIC)
@@ -22,6 +22,7 @@ pub fn Economy.write(e: Economy, mut out: std.bytes.Bytes) {
         out.push_u32_le(e.stock[i])
         out.push_u32_le(e.demand[i])
         out.push_u64_le(e.earned[i])
+        out.push_u64_le(e.shown_at[i])
     }
     for x in e.fam { out.push_u32_le(x) }
     ec_write_list(mut out, e.inventions)
@@ -58,6 +59,9 @@ pub fn Economy.write(e: Economy, mut out: std.bytes.Bytes) {
     out.push_u64_le(e.minute_income)
     out.push_u32_le(e.series.len().to_u32())
     for x in e.series { out.push_u64_le(x) }
+    // Sales waiting for their merged event, so a loaded game emits exactly what the original would.
+    ec_write_list(mut out, e.sold_item)
+    for x in e.sold_amount { out.push_u64_le(x) }
 }
 
 priv fn ec_write_list(mut out: std.bytes.Bytes, xs: Vec<u32>) {
@@ -91,7 +95,7 @@ pub fn Economy.read(mut r: Reader) -> Option<Economy> {
     if e.charter < 1 || e.charter > 9 { return .None }
     for g in 0..3u64 { e.goal_have[g] = std.num.min(r.u32(), 1_000_000) }
     for k in 0..KIND_COUNT.to_u64() { e.crates[k] = std.num.min(r.u32(), 1_000_000) }
-    let n = r.count(18)
+    let n = r.count(26)
     if n > (1u64 << 24) { return .None }
     for _ in 0..n {
         let f = r.u8()
@@ -102,6 +106,7 @@ pub fn Economy.read(mut r: Reader) -> Option<Economy> {
         e.stock.push(r.u32())
         e.demand.push(std.num.min(r.u32(), DEMAND_FULL))
         e.earned.push(r.u64())
+        e.shown_at.push(r.u64())
     }
     for k in 0..256u64 { e.fam[k] = std.num.min(r.u32(), DEMAND_FULL) }
     let .Some(inv) = ec_read_list(mut r, n, n) else { return .None }
@@ -145,6 +150,9 @@ pub fn Economy.read(mut r: Reader) -> Option<Economy> {
     let s = r.count(8)
     if s > 60 { return .None }
     for _ in 0..s { e.series.push(r.u64()) }
+    let .Some(sold) = ec_read_list(mut r, n, n) else { return .None }
+    for x in sold { e.sold_item.push(x) }
+    for _ in 0..e.sold_item.len() { e.sold_amount.push(r.u64()) }
     if r.bad { return .None }
     .Some(e)
 }

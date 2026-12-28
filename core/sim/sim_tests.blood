@@ -1,0 +1,898 @@
+namespace pix
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+priv fn tw(seed: u32) -> World {
+    let w = World.new(seed)
+    w.eco.unlock_all()
+    let _ = w.command(30, 1_000_000_000, 0, 0, 0)
+    w
+}
+
+priv fn tplace(mut w: World, k: u32, x: i32, y: i32, d: u32) -> u32 {
+    let r = w.place(k.to_i32(), x, y, d.to_i32(), false)
+    assert r > 0
+    w.at(x, y)
+}
+
+/// A straight run of `n` belts of kind `k` from (x, y) in direction d.
+priv fn trun(mut w: World, k: u32, x: i32, y: i32, d: u32, n: i32) {
+    for i in 0..n { let _ = tplace(mut w, k, x + sm_dx(d) * i, y + sm_dy(d) * i, d) }
+}
+
+/// Feeds `item` into the back of conveyor `b` whenever there is room (an endless source).
+priv fn tfeed(mut w: World, b: u32, item: u32) -> bool {
+    let dd = w.d[b].to_u32()
+    sm_offer(mut w, NONE, b, sm_opp(dd), item, 0, 0, OF_DO)
+}
+
+/// Hash of the whole state: the checksum of a fresh save.
+priv fn tdigest(mut w: World) -> u64 {
+    let n = w.save().to_u64()
+    let b = w.sbuf.view_of()
+    let h: u64 = 0
+    for i in 0..8u64 { h = h | (b[n - 8 + i].to_u64() << (8 * i)) }
+    h
+}
+
+priv fn tsteps(mut w: World, n: u32) { for _ in 0..n { w.step() } }
+
+/// Items held anywhere in the factory.
+priv fn tin_world(w: World) -> u64 {
+    let total: u64 = 0
+    for i in 0..w.k.len() {
+        if w.k[i] == 0 { continue }
+        let items: [u32; 16] = [NONE; 16]
+        let ns: [u32; 16] = [0; 16]
+        let c = sm_held(w, i.to_u32(), mut items, mut ns)
+        for j in 0..c { total += ns[j].to_u64() }
+    }
+    total
+}
+
+priv fn check_conserved(w: World) -> bool {
+    w.extracted + w.crafted_out == tin_world(w) + w.crafted_in + w.delivered + w.burned + w.warehoused
+}
+
+/// Delivered items per tick window for a fed line ending in a depot.
+priv fn tline_rate(mut w: World, src: u32, warm: u32, span: u32) -> u64 {
+    for _ in 0..warm {
+        let _ = tfeed(mut w, src, 0)
+        w.step()
+    }
+    let before = w.delivered
+    for _ in 0..span {
+        let _ = tfeed(mut w, src, 0)
+        w.step()
+    }
+    w.delivered - before
+}
+
+// ── Map ────────────────────────────────────────────────────────────────────
+
+test "map: every raw resource near the centre, never on the start square, deterministic" {
+    for seed in [1u32, 2, 77, 4096, 0xdead_beef] {
+        let w = World.new(seed)
+        for res in 0..8u32 { assert sm_near_count(w, res) >= 6 }
+        for y in 126i32..131 {
+            for x in 126i32..131 { assert w.deposit[sm_ti(x, y)] == 0 }
+        }
+        let v = World.new(seed)
+        assert v.deposit == w.deposit
+        assert v.variant == w.variant
+    }
+    assert World.new(1).deposit != World.new(2).deposit
+}
+
+test "map: patches grow larger and richer further out" {
+    let near: u64 = 0
+    let far: u64 = 0
+    let near_area: u64 = 0
+    let far_area: u64 = 0
+    let tier_far: u64 = 0
+    for seed in [3u32, 9, 21] {
+        let w = World.new(seed)
+        for y in 0i32..256 {
+            for x in 0i32..256 {
+                let dx = x - SM_CENTRE
+                let dy = y - SM_CENTRE
+                let d2 = dx * dx + dy * dy
+                let t = sm_ti(x, y)
+                if d2 >= 24 * 24 && d2 < 50 * 50 {
+                    near_area += 1
+                    if w.deposit[t] != 0 { near += 1 }
+                } else if d2 >= 90 * 90 && d2 < 120 * 120 {
+                    far_area += 1
+                    if w.deposit[t] != 0 {
+                        far += 1
+                        tier_far += (w.variant[t] >> 2).to_u64()
+                    }
+                }
+            }
+        }
+    }
+    assert far * near_area > near * far_area
+    assert tier_far > far * 2
+}
+
+// ── Belts ──────────────────────────────────────────────────────────────────
+
+test "belts: a straight line moves at the design rate in either build order" {
+    // Basic: 1 tile per 8 ticks, 2 items per tile: one item every 4 ticks.
+    let a = tw(5)
+    trun(mut a, K_BELT, 20, 20, DIR_E, 12)
+    let _ = tplace(mut a, K_DEPOT, 32, 20, DIR_E)
+    let src = a.at(20, 20)
+    assert tline_rate(mut a, src, 200, 800) == 200
+    let b = tw(5)
+    let _ = tplace(mut b, K_DEPOT, 32, 20, DIR_E)
+    for i in 0i32..12 { let _ = tplace(mut b, K_BELT, 31 - i, 20, DIR_E) }
+    let src2 = b.at(20, 20)
+    assert tline_rate(mut b, src2, 200, 800) == 200
+    // Express: twice that.
+    let c = tw(5)
+    for i in 0i32..12 { let _ = tplace(mut c, K_EXPRESS, 31 - i, 20, DIR_E) }
+    let _ = tplace(mut c, K_DEPOT, 32, 20, DIR_E)
+    let src3 = c.at(20, 20)
+    assert tline_rate(mut c, src3, 200, 800) == 400
+}
+
+test "belts: curves keep the rate, built in any order" {
+    // A snake: east 4, south 3, west 4, south 3, east 4, then a depot.
+    for rev in [false, true] {
+        let w = tw(6)
+        let xs: Vec<i32> = []
+        let ys: Vec<i32> = []
+        let ds: Vec<u32> = []
+        let x: i32 = 30
+        let y: i32 = 30
+        let legs: [u32; 5] = [DIR_E, DIR_S, DIR_W, DIR_S, DIR_E]
+        let lens: [i32; 5] = [4, 3, 4, 3, 4]
+        for l in 0..5u64 {
+            for _ in 0..lens[l] {
+                xs.push(x)
+                ys.push(y)
+                ds.push(legs[l])
+                x += sm_dx(legs[l])
+                y += sm_dy(legs[l])
+            }
+        }
+        // Every tile points at the next one, so leg ends become curves.
+        let n = xs.len()
+        for i in 0..n {
+            let j = if rev { n - 1 - i } else { i }
+            let d: u32 = if j + 1 < n {
+                let dx = xs[j + 1] - xs[j]
+                let dy = ys[j + 1] - ys[j]
+                if dx == 1 { DIR_E } else if dx == -1 { DIR_W } else if dy == 1 { DIR_S } else { DIR_N }
+            } else {
+                ds[j]
+            }
+            let _ = tplace(mut w, K_BELT, xs[j], ys[j], d)
+        }
+        let _ = tplace(mut w, K_DEPOT, x, y, DIR_E)
+        let curves: u32 = 0
+        for i in 0..n { if w.shape[w.at(xs[i], ys[i])] != 0 { curves += 1 } }
+        assert curves == 4
+        let src = w.at(30, 30)
+        assert tline_rate(mut w, src, 300, 800) == 200
+    }
+}
+
+priv fn tring(mut w: World, x0: i32, y0: i32, k: u32) {
+    let _ = tplace(mut w, k, x0, y0, DIR_E)
+    let _ = tplace(mut w, k, x0 + 1, y0, DIR_E)
+    let _ = tplace(mut w, k, x0 + 2, y0, DIR_S)
+    let _ = tplace(mut w, k, x0 + 2, y0 + 1, DIR_S)
+    let _ = tplace(mut w, k, x0 + 2, y0 + 2, DIR_W)
+    let _ = tplace(mut w, k, x0 + 1, y0 + 2, DIR_W)
+    let _ = tplace(mut w, k, x0, y0 + 2, DIR_N)
+    let _ = tplace(mut w, k, x0, y0 + 1, DIR_N)
+}
+
+test "belts: a packed loop keeps circulating" {
+    let w = tw(7)
+    tring(mut w, 40, 40, K_BELT)
+    let corners: u32 = 0
+    for y in 40i32..43 {
+        for x in 40i32..43 {
+            let b = w.at(x, y)
+            if b != NONE && w.shape[b] != 0 { corners += 1 }
+        }
+    }
+    assert corners == 4
+    // Two items per tile, exactly 4 apart all the way round: no gap anywhere.
+    let item: u32 = 0
+    for y in 40i32..43 {
+        for x in 40i32..43 {
+            let b = w.at(x, y)
+            if b == NONE { continue }
+            sm_lane_insert(mut w, b, 0, item, 4, 0)
+            sm_lane_insert(mut w, b, 1, item + 1, 0, 0)
+            item = (item + 2) % 8
+        }
+    }
+    assert w.moving() == 16
+    let first = w.at(40, 40)
+    let head = w.pi[w.lb[first].to_u64()]
+    tsteps(mut w, 1)
+    assert w.pp[w.lb[first].to_u64()] == 5
+    tsteps(mut w, 63)
+    // One full turn: 8 tiles at 8 ticks each brings everything back.
+    assert w.moving() == 16
+    assert w.pi[w.lb[first].to_u64()] == head
+    assert w.pp[w.lb[first].to_u64()] == 4
+    // A packed loop of mixed speeds (one basic tile among express) still turns, at the slower speed.
+    let v = tw(8)
+    tring(mut v, 40, 40, K_EXPRESS)
+    let _ = v.place(K_BELT.to_i32(), 42, 41, DIR_S.to_i32(), false)
+    let id: u32 = 0
+    for y in 40i32..43 {
+        for x in 40i32..43 {
+            let b = v.at(x, y)
+            if b == NONE { continue }
+            sm_lane_insert(mut v, b, 0, id, 4, 0)
+            sm_lane_insert(mut v, b, 1, id + 1, 0, 0)
+            id += 2
+        }
+    }
+    let probe = v.at(41, 42)
+    let seen: Vec<u8> = Vec.filled(16, 0u8)
+    for _ in 0..200 {
+        v.step()
+        let n = v.ln[probe].to_u64()
+        for i in 0..n { seen[v.pi[v.lb[probe].to_u64() + i]] = 1 }
+    }
+    let distinct: u32 = 0
+    for s in seen { distinct += s.to_u32() }
+    assert v.moving() == 16
+    assert distinct == 16
+}
+
+test "belts: a side feed joins at the centre and drifts in sideways" {
+    let w = tw(9)
+    trun(mut w, K_BELT, 50, 50, DIR_E, 5)
+    let _ = tplace(mut w, K_BELT, 52, 49, DIR_S)
+    let side = w.at(52, 49)
+    let main = w.at(52, 50)
+    assert w.shape[main] == 0
+    assert tfeed(mut w, side, 4)
+    let seen_lat = false
+    for _ in 0..12 {
+        w.step()
+        if w.ln[main] > 0 && sm_lat(w.pa[w.lb[main].to_u64()]) > 0 { seen_lat = true }
+    }
+    assert seen_lat
+    // Alone (no back feeder), the same join is a curve from the left.
+    let v = tw(9)
+    let _ = tplace(mut v, K_BELT, 52, 50, DIR_E)
+    let _ = tplace(mut v, K_BELT, 52, 49, DIR_S)
+    assert v.shape[v.at(52, 50)] == 1
+    let _ = tplace(mut v, K_BELT, 52, 51, DIR_N)
+    assert v.shape[v.at(52, 50)] == 0
+    let _ = v.remove(52, 49, 0)
+    assert v.shape[v.at(52, 50)] == 2
+}
+
+test "belts: items never enter from the front" {
+    let w = tw(10)
+    let a = tplace(mut w, K_BELT, 60, 60, DIR_E)
+    let _ = tplace(mut w, K_BELT, 61, 60, DIR_W)
+    assert tfeed(mut w, a, 1)
+    tsteps(mut w, 40)
+    assert w.ln[a] == 1
+    assert w.pp[w.lb[a].to_u64()] == 8
+}
+
+priv fn tbranch_count(w: World, x: i32, y: i32, d: u32, n: i32) -> u64 {
+    let c: u64 = 0
+    for i in 0..n { c += w.ln[w.at(x + sm_dx(d) * i, y + sm_dy(d) * i)].to_u64() }
+    c
+}
+
+test "splitter: outputs front, left and right in turn, skipping missing ones" {
+    let w = tw(11)
+    trun(mut w, K_BELT, 70, 70, DIR_E, 3)
+    let _ = tplace(mut w, K_SPLITTER, 73, 70, DIR_E)
+    trun(mut w, K_BELT, 74, 70, DIR_E, 12)
+    trun(mut w, K_BELT, 73, 69, DIR_N, 12)
+    trun(mut w, K_BELT, 73, 71, DIR_S, 12)
+    let src = w.at(70, 70)
+    let fed: u32 = 0
+    while fed < 30 {
+        if tfeed(mut w, src, 0) { fed += 1 }
+        w.step()
+    }
+    tsteps(mut w, 60)
+    assert tbranch_count(w, 74, 70, DIR_E, 12) == 10
+    assert tbranch_count(w, 73, 69, DIR_N, 12) == 10
+    assert tbranch_count(w, 73, 71, DIR_S, 12) == 10
+    // With the right output removed, the other two share everything.
+    let v = tw(11)
+    trun(mut v, K_BELT, 70, 70, DIR_E, 3)
+    let _ = tplace(mut v, K_SPLITTER, 73, 70, DIR_E)
+    trun(mut v, K_BELT, 74, 70, DIR_E, 12)
+    trun(mut v, K_BELT, 73, 69, DIR_N, 12)
+    let s2 = v.at(70, 70)
+    let fed2: u32 = 0
+    while fed2 < 20 {
+        if tfeed(mut v, s2, 0) { fed2 += 1 }
+        v.step()
+    }
+    tsteps(mut v, 60)
+    assert tbranch_count(v, 74, 70, DIR_E, 12) == 10
+    assert tbranch_count(v, 73, 69, DIR_N, 12) == 10
+}
+
+test "splitter: a full output is skipped" {
+    let w = tw(12)
+    let _ = tplace(mut w, K_SPLITTER, 73, 70, DIR_E)
+    trun(mut w, K_BELT, 74, 70, DIR_E, 2)
+    let _ = tplace(mut w, K_DEPOT, 73, 69, DIR_E)
+    let sp = w.at(73, 70)
+    let fed: u32 = 0
+    for _ in 0..400 {
+        if tfeed(mut w, sp, 0) { fed += 1 }
+        w.step()
+    }
+    // The front belt fills up (it leads nowhere); everything else reaches the depot.
+    // A dead end holds three on its last tile (the head waits at the edge), two on the others.
+    assert tbranch_count(w, 74, 70, DIR_E, 2) == 5
+    assert w.delivered + 5 + w.ln[sp].to_u64() == fed.to_u64()
+    assert w.delivered > 150
+}
+
+test "tunnel: pairs within reach, passes over belts, unpairs on removal" {
+    let w = tw(13)
+    let src = tplace(mut w, K_BELT, 80, 80, DIR_E)
+    let ent = tplace(mut w, K_TUNNEL, 81, 80, DIR_E)
+    assert w.shape[ent] == 0
+    assert w.pair[ent] == NONE
+    // A crossing belt line in between.
+    trun(mut w, K_BELT, 83, 76, DIR_S, 8)
+    let ex = tplace(mut w, K_TUNNEL, 85, 80, DIR_E)
+    assert w.shape[ex] == 1
+    assert w.pair[ent] == ex
+    assert w.pair[ex] == ent
+    assert w.le[ent] == 32
+    let _ = tplace(mut w, K_DEPOT, 86, 80, DIR_E)
+    let r = tline_rate(mut w, src, 100, 400)
+    assert r == 100
+    // The crossing line still runs on its own.
+    assert w.ln[w.at(83, 83)] == 0
+    // Items underground go to the warehouse when the exit goes.
+    let before = w.warehoused
+    let _ = w.remove(85, 80, 0)
+    assert w.pair[ent] == NONE
+    assert w.le[ent] == 4
+    assert w.warehoused > before
+    // A tunnel in front of the unpaired entrance becomes its exit again.
+    let ex2 = tplace(mut w, K_TUNNEL, 84, 80, DIR_E)
+    assert w.pair[ent] == ex2
+    assert w.shape[ex2] == 1
+    // Too far: a new entrance instead.
+    let v = tw(13)
+    let e1 = tplace(mut v, K_TUNNEL, 81, 80, DIR_E)
+    let e2 = tplace(mut v, K_TUNNEL, 87, 80, DIR_E)
+    assert v.pair[e1] == NONE
+    assert v.shape[e2] == 0
+    // Behind an unpaired exit, a tunnel becomes its entrance.
+    let _ = v.remove(81, 80, 0)
+    let e3 = tplace(mut v, K_TUNNEL, 88, 80, DIR_E)
+    assert v.pair[e2] == e3
+    let _ = v.remove(87, 80, 0)
+    assert v.pair[e3] == NONE
+    assert v.shape[e3] == 1
+    let e4 = tplace(mut v, K_TUNNEL, 86, 80, DIR_E)
+    assert v.pair[e3] == e4
+    assert v.shape[e4] == 0
+}
+
+test "sorter: matches go straight on, the rest left and right" {
+    let w = tw(14)
+    let src = tplace(mut w, K_BELT, 90, 90, DIR_E)
+    let _ = tplace(mut w, K_SORTER, 91, 90, DIR_E)
+    assert w.configure(91, 90, 1) == 0
+    assert w.configure(91, 90, 99999) == ERR_ARGUMENT
+    assert w.configure(90, 90, 1) == ERR_FORBIDDEN
+    trun(mut w, K_BELT, 92, 90, DIR_E, 12)
+    trun(mut w, K_BELT, 91, 89, DIR_N, 12)
+    trun(mut w, K_BELT, 91, 91, DIR_S, 12)
+    let fed: u32 = 0
+    while fed < 24 {
+        if tfeed(mut w, src, fed % 2) { fed += 1 }
+        w.step()
+    }
+    tsteps(mut w, 60)
+    assert tbranch_count(w, 92, 90, DIR_E, 12) == 12
+    assert tbranch_count(w, 91, 89, DIR_N, 12) == 6
+    assert tbranch_count(w, 91, 91, DIR_S, 12) == 6
+    let fb = w.at(95, 90)
+    assert w.ln[fb] == 0 || w.pi[w.lb[fb].to_u64()] == 1
+}
+
+// ── Machines ───────────────────────────────────────────────────────────────
+
+test "machines: two-input slots, a third kind waits, and (a, a) after 100 ticks" {
+    let w = tw(15)
+    let m = tplace(mut w, K_ASSEMBLER, 100, 100, DIR_E)
+    assert sm_accept(mut w, m, DIR_W, 3, OF_DO)
+    assert sm_accept(mut w, m, DIR_N, 3, OF_DO)
+    assert !sm_accept(mut w, m, DIR_N, 3, OF_DO)
+    assert !sm_accept(mut w, m, DIR_E, 0, OF_PEEK)
+    assert sm_accept(mut w, m, DIR_S, 0, OF_DO)
+    assert !sm_accept(mut w, m, DIR_S, 6, OF_PEEK)
+    w.step()
+    assert w.mw[m] != NONE
+    assert w.mia[m] == 3
+    assert w.mib[m] == 0
+    // Brick + Brick: only one kind for 100 ticks.
+    let v = tw(15)
+    let n = tplace(mut v, K_VAT, 100, 100, DIR_E)
+    let brick = v.cat.by_key(sm_fnv("brick"))
+    assert sm_accept(mut v, n, DIR_W, brick, OF_DO)
+    assert sm_accept(mut v, n, DIR_W, brick, OF_DO)
+    tsteps(mut v, 98)
+    assert v.mw[n] == NONE
+    tsteps(mut v, 4)
+    assert v.mw[n] != NONE
+    assert v.mia[n] == brick
+    assert v.mib[n] == brick
+    // Emptied, it forgets its kinds.
+    assert v.ma[n] == NONE
+    assert v.mb[n] == NONE
+}
+
+test "machines: single input, output buffer of two, then blocked" {
+    let w = tw(16)
+    let f = tplace(mut w, K_FURNACE, 100, 100, DIR_E)
+    assert sm_accept(mut w, f, DIR_W, 0, OF_DO)
+    assert sm_accept(mut w, f, DIR_W, 0, OF_DO)
+    assert !sm_accept(mut w, f, DIR_W, 0, OF_DO)
+    assert !sm_accept(mut w, f, DIR_W, 1, OF_PEEK)
+    for _ in 0..400 {
+        let _ = sm_accept(mut w, f, DIR_W, 0, OF_DO)
+        w.step()
+    }
+    assert w.mon[f] == 2
+    assert w.status[f] == ST_BLOCKED
+    // Direct into a depot without a belt.
+    let _ = tplace(mut w, K_DEPOT, 101, 100, DIR_E)
+    tsteps(mut w, 5)
+    assert w.delivered >= 2
+    let iron_ingot = w.cat.by_key(sm_fnv("iron_ingot"))
+    assert w.crafted_out >= 3
+    assert iron_ingot != NONE
+}
+
+test "machines: a burning drive doubles nearby machines, boosts do not add up" {
+    let w = tw(17)
+    let near = tplace(mut w, K_FURNACE, 100, 100, DIR_E)
+    let far = tplace(mut w, K_FURNACE, 110, 100, DIR_E)
+    w.eco.store(w.cat, Economy.needs_item(w.cat, K_DRIVE), 2)
+    let dr = tplace(mut w, K_DRIVE, 102, 101, DIR_E)
+    let dr2 = tplace(mut w, K_DRIVE, 98, 99, DIR_E)
+    assert sm_accept(mut w, dr, DIR_W, 2, OF_DO)
+    assert sm_accept(mut w, dr2, DIR_W, w.coke, OF_DO)
+    assert !sm_accept(mut w, dr, DIR_W, 0, OF_PEEK)
+    assert sm_accept(mut w, near, DIR_W, 0, OF_DO)
+    assert sm_accept(mut w, far, DIR_W, 0, OF_DO)
+    w.step()
+    assert w.status[dr] == ST_WORKING
+    assert w.boosted(near)
+    assert !w.boosted(far)
+    tsteps(mut w, 9)
+    assert w.mp[near] == 2 * w.mp[far]
+    let out: [f32; 64] = [0.0; 64]
+    let n = w.buildings(100, 100, 100, 100, mut out)
+    assert n == 1
+    assert out[5].to_u32() & 256 != 0
+    // Fuel runs out: coal burns 600 ticks, coke 900.
+    tsteps(mut w, 700)
+    assert w.status[dr] == ST_NO_FUEL
+    assert w.status[dr2] == ST_WORKING
+    tsteps(mut w, 300)
+    assert !w.boosted(near)
+    assert w.burned == 2
+}
+
+test "depots take everything from any side; the hall leaves what it refuses on the belt" {
+    let w = tw(23)
+    let _ = tplace(mut w, K_RAIL, 30, 30, DIR_N)
+    let a = tplace(mut w, K_BELT, 30, 31, DIR_N)
+    let b = tplace(mut w, K_BELT, 31, 30, DIR_W)
+    assert tfeed(mut w, a, 0)
+    assert tfeed(mut w, b, 1)
+    tsteps(mut w, 20)
+    assert w.delivered == 2
+    let _ = tplace(mut w, K_HALL, 40, 40, DIR_N)
+    let c = tplace(mut w, K_BELT, 39, 41, DIR_E)
+    assert tfeed(mut w, c, 0)
+    tsteps(mut w, 30)
+    assert w.ln[c] == 1
+    assert w.pp[w.lb[c].to_u64()] == 8
+    assert w.delivered == 2
+}
+
+test "extractor: one ore per 30 ticks from the deposit under it" {
+    let w = tw(18)
+    let x: i32 = 0
+    let y: i32 = 0
+    for t in 0..SM_TILES {
+        if w.deposit[t] == 1 && t % 256 < 250 {
+            x = (t % 256).to_i32()
+            y = (t / 256).to_i32()
+            break
+        }
+    }
+    assert w.place(K_EXTRACTOR.to_i32(), x, y, DIR_E.to_i32(), false) > 0
+    assert w.place(K_DEPOT.to_i32(), x + 1, y, DIR_E.to_i32(), false) > 0
+    tsteps(mut w, 300)
+    assert w.extracted == 10
+    assert w.delivered == 10
+    assert w.place(K_EXTRACTOR.to_i32(), 128, 128, 0, false) == ERR_DEPOSIT
+}
+
+// ── Commands ───────────────────────────────────────────────────────────────
+
+test "commands: costs, refunds, errors and dry runs agree" {
+    let w = World.new(19)
+    let money = w.eco.money()
+    assert w.place(K_SPLITTER.to_i32(), 10, 10, 0, true) == ERR_LOCKED
+    assert w.place(K_BELT.to_i32(), -1, 10, 0, false) == ERR_BOUNDS
+    assert w.place(K_HALL.to_i32(), 254, 10, 0, false) == ERR_BOUNDS || w.place(K_HALL.to_i32(), 254, 10, 0, false) == ERR_LOCKED
+    assert w.place(0, 10, 10, 0, false) == ERR_ARGUMENT
+    assert w.place(K_BELT.to_i32(), 10, 10, 4, false) == ERR_ARGUMENT
+    assert w.place(K_BELT.to_i32(), 10, 10, 1, true) == 0
+    assert w.place(K_BELT.to_i32(), 10, 10, 1, false) > 0
+    assert w.eco.money() == money - Economy.cost(K_BELT)
+    assert w.place(K_BELT.to_i32(), 10, 10, 1, false) == ERR_ALREADY
+    assert w.place(K_FURNACE.to_i32(), 10, 10, 1, false) == ERR_OCCUPIED
+    assert w.remove(10, 10, 0) == 0
+    assert w.eco.money() == money
+    assert w.remove(10, 10, 0) == ERR_NOTHING
+    assert w.rotate(10, 10, 1) == ERR_NOTHING
+    let _ = w.command(30, -2_000_000_000, 0, 0, 0)
+    assert w.place(K_FURNACE.to_i32(), 10, 10, 1, true) == ERR_MONEY
+    assert w.place(K_FURNACE.to_i32(), 10, 10, 1, false) == ERR_MONEY
+    assert w.command(9, 0, 0, 0, 0) == ERR_ARGUMENT
+    // A crated machine is free; packing gives no refund.
+    w.eco.crate(K_FURNACE)
+    assert w.place(K_FURNACE.to_i32(), 10, 10, 1, false) > 0
+    assert w.eco.crated(K_FURNACE) == 0
+    assert w.command(OP_PACK, 10, 10, 0, 0) == 0
+    assert w.eco.crated(K_FURNACE) == 1
+    assert w.eco.money() == 0
+}
+
+test "commands: a drive consumes its item and gives it back on removal" {
+    let w = tw(20)
+    let coke = Economy.needs_item(w.cat, K_DRIVE)
+    assert coke != NONE
+    assert w.place(K_DRIVE.to_i32(), 10, 10, 0, true) == ERR_MISSING
+    w.eco.store(w.cat, coke, 1)
+    assert w.place(K_DRIVE.to_i32(), 10, 10, 0, true) == 0
+    assert w.place(K_DRIVE.to_i32(), 10, 10, 0, false) > 0
+    assert w.eco.stock(coke) == 0
+    assert w.remove(10, 10, 0) == 0
+    assert w.eco.stock(coke) == 1
+    assert w.place(K_HALL.to_i32(), 20, 20, 0, false) > 0
+    assert w.at(22, 22) == w.at(20, 20)
+    assert w.command(OP_PACK, 21, 21, 0, 0) == ERR_FORBIDDEN
+    assert w.rotate(21, 21, 1) == ERR_FORBIDDEN
+    assert w.place(K_BELT.to_i32(), 22, 21, 0, false) == ERR_OCCUPIED
+}
+
+test "commands: replacing a belt kind keeps items, rotate keeps items, removal stores them" {
+    let w = tw(21)
+    let b = tplace(mut w, K_BELT, 10, 10, DIR_E)
+    sm_lane_insert(mut w, b, 0, 5, 6, 0)
+    sm_lane_insert(mut w, b, 1, 6, 1, 0)
+    assert w.place(K_EXPRESS.to_i32(), 10, 10, DIR_E.to_i32(), false) > 0
+    let e = w.at(10, 10)
+    assert w.k[e].to_u32() == K_EXPRESS
+    assert w.ln[e] == 2
+    assert w.rotate(10, 10, -1) == 0
+    assert w.d[e].to_u32() == DIR_S
+    assert w.ln[e] == 2
+    assert w.place(K_SPLITTER.to_i32(), 10, 10, DIR_S.to_i32(), false) > 0
+    assert w.ln[w.at(10, 10)] == 2
+    let before = w.warehoused
+    assert w.remove(10, 10, 0) == 0
+    assert w.warehoused == before + 2
+    assert w.eco.stock(5) == 1
+    assert w.eco.stock(6) == 1
+}
+
+test "commands: px_check gives the same code as place" {
+    let w = tw(22)
+    let r = SmRng { s: 99 }
+    for _ in 0..600 {
+        let k = r.below(19) - 1
+        let x = r.below(40) + 110
+        let y = r.below(40) + 110
+        let d = r.below(6) - 1
+        let c = w.place(k, x, y, d, true)
+        let p = w.place(k, x, y, d, false)
+        if c == 0 { assert p > 0 } else { assert p == c }
+    }
+}
+
+// ── Whole-factory properties ───────────────────────────────────────────────
+
+/// Builds chains extractor -> belt -> belt -> machine -> belt -> depot on free deposits.
+priv fn tfactory(mut w: World, chains: u32) -> u32 {
+    let built: u32 = 0
+    let kinds: [u32; 6] = [K_FURNACE, K_PRESS, K_LATHE, K_LOOM, K_FURNACE, K_ASSEMBLER]
+    for y in 4i32..252 {
+        for x in 4i32..240 {
+            if built >= chains { return built }
+            if w.deposit[sm_ti(x, y)] == 0 { continue }
+            let free = true
+            for i in 0i32..7 { if w.at(x + i, y) != NONE { free = false } }
+            if !free { continue }
+            let m = kinds[(built % 6).to_u64()]
+            let _ = w.place(K_EXTRACTOR.to_i32(), x, y, DIR_E.to_i32(), false)
+            let _ = w.place(K_BELT.to_i32(), x + 1, y, DIR_E.to_i32(), false)
+            let _ = w.place(K_EXPRESS.to_i32(), x + 2, y, DIR_E.to_i32(), false)
+            let _ = w.place(m.to_i32(), x + 3, y, DIR_E.to_i32(), false)
+            let _ = w.place(K_BELT.to_i32(), x + 4, y, DIR_E.to_i32(), false)
+            let _ = w.place(K_DEPOT.to_i32(), x + 5, y, DIR_E.to_i32(), false)
+            built += 1
+        }
+    }
+    built
+}
+
+test "property: random building and stepping conserves every item" {
+    for seed in [31u32, 32, 33] {
+        let w = tw(seed)
+        let _ = tfactory(mut w, 40)
+        let r = SmRng { s: seed.to_u64() }
+        for _ in 0..1500 {
+            let op = r.below(10)
+            let x = 100 + r.below(56)
+            let y = 100 + r.below(56)
+            if op < 4 {
+                let _ = w.place(1 + r.below(16), x, y, r.below(4), false)
+            } else if op == 4 {
+                let _ = w.remove(x, y, 0)
+            } else if op == 5 {
+                let _ = w.rotate(x, y, r.below(5) - 1)
+            } else if op == 6 {
+                let _ = w.command(OP_PACK, x, y, 0, 0)
+            } else {
+                tsteps(mut w, r.below(20).to_u32())
+            }
+            assert check_conserved(w)
+        }
+        // Also over the generated chains, which really produce.
+        assert w.extracted > 0
+    }
+}
+
+test "determinism: same seed and commands give the same hash; a save mid-run changes nothing" {
+    let a = tw(41)
+    let b = tw(41)
+    let _ = tfactory(mut a, 60)
+    let _ = tfactory(mut b, 60)
+    tsteps(mut a, 500)
+    tsteps(mut b, 500)
+    assert tdigest(mut a) == tdigest(mut b)
+    let n = a.save().to_u64()
+    let bytes: Vec<u8> = []
+    for i in 0..n { bytes.push(a.sbuf.view_of()[i]) }
+    let .Some(c) = World.load(bytes) else {
+        assert false
+        return
+    }
+    assert tdigest(mut c) == tdigest(mut a)
+    tsteps(mut a, 2000)
+    tsteps(mut c, 2000)
+    assert tdigest(mut a) == tdigest(mut c)
+    assert a.delivered > 100
+}
+
+test "save: damaged, truncated and random bytes give None" {
+    let w = tw(42)
+    let _ = tfactory(mut w, 20)
+    tsteps(mut w, 300)
+    let n = w.save().to_u64()
+    let good: Vec<u8> = []
+    for i in 0..n { good.push(w.sbuf.view_of()[i]) }
+    assert World.load(good).is_some()
+    let r = SmRng { s: 5 }
+    for _ in 0..200 {
+        let bad = good.clone()
+        let at = r.below(n.to_u32()).to_u64()
+        bad[at] = bad[at] ^ (1 + r.below(255)).to_u8()
+        assert World.load(bad).is_none()
+    }
+    for cut in [0u64, 1, 23, 24, 100, n / 2, n - 1] {
+        let short: Vec<u8> = []
+        for i in 0..cut { short.push(good[i]) }
+        assert World.load(short).is_none()
+    }
+    for len in [0u64, 5, 30, 1000, 70000] {
+        let junk: Vec<u8> = []
+        for _ in 0..len { junk.push(r.below(256).to_u8()) }
+        assert World.load(junk).is_none()
+    }
+    // Damage behind a valid checksum must not trap either.
+    for _ in 0..300 {
+        let bad = good.clone()
+        let m = n - 8
+        for _ in 0..1 + r.below(4) {
+            let at = r.below(m.to_u32()).to_u64()
+            bad[at] = r.below(256).to_u8()
+        }
+        let sum = sm_checksum(bad, m)
+        for i in 0..8u64 { bad[m + i] = ((sum >> (8 * i)) & 0xff).to_u8() }
+        let _ = World.load(bad)
+    }
+    assert n < 1_000_000
+}
+
+test "fuzz: command and view arguments never trap" {
+    let w = tw(43)
+    let _ = tfactory(mut w, 20)
+    let r = SmRng { s: 77 }
+    let edges: [i32; 9] = [0, -1, 1, 255, 256, -2147483648, 2147483647, 65535, 3]
+    let fb: Vec<f32> = Vec.filled(4096, 0.0f32)
+    for _ in 0..3000 {
+        let op = r.below(45).to_u32()
+        let a = if r.below(3) == 0 { edges[r.below(9).to_u64()] } else { r.below(300) - 20 }
+        let b = if r.below(3) == 0 { edges[r.below(9).to_u64()] } else { r.below(300) - 20 }
+        let c = if r.below(3) == 0 { edges[r.below(9).to_u64()] } else { r.below(20) - 2 }
+        let d = if r.below(3) == 0 { edges[r.below(9).to_u64()] } else { r.below(6) - 1 }
+        let _ = w.command(op, a, b, c, d)
+        let _ = w.place(a, b, c, d, true)
+        let _ = w.query(r.below(30).to_u32(), a)
+        let _ = w.buildings(a, b, c, d, mut fb)
+        let _ = w.items(a, b, c, d, 0.5, mut fb)
+        if r.below(10) == 0 { w.step() }
+    }
+    let ev: [i32; 60] = [0; 60]
+    let _ = w.drain_events(mut ev)
+    let tiny: [f32; 3] = [0.0; 3]
+    assert w.buildings(0, 0, 255, 255, mut tiny) == 0
+    assert w.items(0, 0, 255, 255, 2.0, mut tiny) == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn twarm_run(mut w: World, n: u32) -> u32 {
+    for _ in 0..n { w.step() }
+    w.tick
+}
+
+test "budget: a warm factory steps 1,000 ticks without a heap allocation" {
+    let w = tw(44)
+    let _ = tfactory(mut w, 80)
+    tring(mut w, 120, 120, K_BELT)
+    let s = w.at(120, 120)
+    sm_lane_insert(mut w, s, 0, 0, 4, 0)
+    tsteps(mut w, 2000)
+    let ev: Vec<i32> = Vec.filled(60000, 0)
+    let _ = w.drain_events(mut ev)
+    assert twarm_run(mut w, 1000) == 3000
+}
+
+// ── Views ──────────────────────────────────────────────────────────────────
+
+test "views: items stream with alpha only where they really move" {
+    let w = tw(45)
+    let src = tplace(mut w, K_BELT, 10, 10, DIR_E)
+    trun(mut w, K_BELT, 11, 10, DIR_E, 3)
+    for _ in 0..30 {
+        let _ = tfeed(mut w, src, 0)
+        w.step()
+    }
+    let a0: [f32; 256] = [0.0; 256]
+    let a1: [f32; 256] = [0.0; 256]
+    let n0 = w.items(0, 0, 30, 30, 0.0, mut a0)
+    let n1 = w.items(0, 0, 30, 30, 1.0, mut a1)
+    assert n0 == n1
+    assert n0 > 0
+    let moved: u32 = 0
+    for i in 0..n0.to_u64() { if a0[i * 8] != a1[i * 8] { moved += 1 } }
+    assert moved > 0
+    // Let the line jam: nothing moves any more.
+    for _ in 0..200 {
+        let _ = tfeed(mut w, src, 0)
+        w.step()
+    }
+    let m0 = w.items(0, 0, 30, 30, 0.0, mut a0)
+    let _ = w.items(0, 0, 30, 30, 0.9, mut a1)
+    assert m0 == 9
+    for i in 0..m0.to_u64() * 8 { assert a0[i] == a1[i] }
+    // Each item lies on its belt.
+    for i in 0..m0.to_u64() {
+        assert a0[i * 8] >= 10.0 && a0[i * 8] <= 14.0
+        assert a0[i * 8 + 1] == 10.5
+    }
+}
+
+test "views: building stream, hud and JSON" {
+    let w = tw(46)
+    let _ = tplace(mut w, K_HALL, 20, 20, DIR_N)
+    let _ = tplace(mut w, K_FURNACE, 30, 20, DIR_E)
+    let out: [f32; 80] = [0.0; 80]
+    assert w.buildings(21, 20, 40, 40, mut out) == 2
+    assert out[0] == 20.0
+    assert out[2] == K_HALL.to_f32()
+    let h: [f64; 14] = [0.0; 14]
+    assert w.hud(mut h) == 14
+    assert h[12] == 2.0
+    let n = w.query(1, 20 * 256 + 30)
+    assert n > 10
+    let txt = w.qbuf.to_str() ?? ""
+    assert txt.starts_with("{\"id\":")
+    assert w.query(1, 0) == 4
+    assert w.query(7, 0) == 4
+    assert w.query(1, -5) == 4
+    assert w.query(2, 0) > 2
+}
+
+priv fn check_json(mut w: World, what: u32, arg: i32) -> bool {
+    let _ = w.query(what, arg)
+    let ok = try std.json.Doc.parse_bytes(w.qbuf.view_of())
+    ok.is_ok()
+}
+
+test "views: every building's JSON parses" {
+    let w = tw(47)
+    w.eco.store(w.cat, Economy.needs_item(w.cat, K_DRIVE), 1)
+    let _ = tfactory(mut w, 6)
+    let _ = tplace(mut w, K_SPLITTER, 10, 10, DIR_E)
+    let _ = tplace(mut w, K_SORTER, 10, 12, DIR_E)
+    let _ = tplace(mut w, K_TUNNEL, 10, 14, DIR_E)
+    let _ = tplace(mut w, K_TUNNEL, 13, 14, DIR_E)
+    let _ = tplace(mut w, K_VAT, 10, 16, DIR_E)
+    let _ = tplace(mut w, K_DRIVE, 10, 18, DIR_E)
+    let _ = tplace(mut w, K_RAIL, 10, 20, DIR_E)
+    let _ = tplace(mut w, K_HALL, 10, 22, DIR_E)
+    tsteps(mut w, 300)
+    let found: u32 = 0
+    for t in 0..65536i32 {
+        if w.tile[t.to_u64()] == NONE { continue }
+        assert check_json(mut w, 1, t)
+        found += 1
+    }
+    assert found > 40
+    assert check_json(mut w, 1, 3)
+    assert check_json(mut w, 2, 0)
+    assert check_json(mut w, 99, 0)
+}
+
+test "abi: handles survive garbage and dropped handles answer zero" {
+    let h = px_new(5)
+    assert h != 0
+    let fb: Vec<f32> = Vec.filled(64, 0.0f32)
+    let ub: Vec<u8> = Vec.filled(64, 0u8)
+    let ib: Vec<i32> = Vec.filled(12, 0)
+    let db: Vec<f64> = Vec.filled(3, 0.0)
+    let mb: Vec<u32> = Vec.filled(10, 0u32)
+    assert px_command(h, 1, 1, 120, 120, 1) > 0
+    assert px_check(h, 1, 120, 120, 1) == ERR_ALREADY
+    assert px_step(h, 10) == 10
+    assert px_hud(h, mut db) == 3
+    assert px_map(h, mut mb) == 10
+    let _ = px_buildings(h, -2147483648, -5, 2147483647, 9999, mut fb)
+    let _ = px_items(h, 0, 0, 255, 255, -3.0, mut fb)
+    assert px_events(h, mut ib) >= 1
+    let n = px_query(h, 1, 120 * 256 + 120)
+    assert px_query_read(h, mut ub) == std.num.min(n, 64)
+    let s = px_save(h)
+    let whole: Vec<u8> = Vec.filled(s.to_u64(), 0u8)
+    assert px_save_read(h, mut whole) == s
+    let h2 = px_load(whole)
+    assert h2 != 0
+    assert px_step(h2, 1) == 11
+    assert px_load(ub) == 0
+    assert px_drop(h)
+    assert !px_drop(h)
+    assert px_step(h, 5) == 0
+    assert px_command(h, 1, 1, 1, 1, 1) == ERR_ARGUMENT
+    assert px_save(h) == 0
+    assert px_drop(h2)
+}

@@ -400,7 +400,9 @@ test "the jury: refused until ready, lost, then won after the wait with better e
     assert e.command(mut c, 26, 0, 0, 0, 0) == ERR_MISSING
     et_patent_many(mut e, mut c, 24)
     // Five plain exhibits.
+    assert e.would_exhibit(c, e.own[0]) && !e.would_exhibit(c, 0) && !e.would_exhibit(c, NONE)
     for k in 0..5u64 { assert e.exhibit(c, e.own[k]) }
+    assert !e.would_exhibit(c, e.own[6])
     assert !e.exhibit(c, e.own[6])
     assert !e.exhibit(c, e.own[0])
     assert !e.exhibit(c, 0)
@@ -607,6 +609,9 @@ test "save round trip is exact" {
         if t % 30 == 0 { e.delivered(c, plate, false) }
     }
     let _ = e.exhibit(c, e.own[0])
+    // A sale still waiting for its merged event when the game is saved.
+    e.delivered(c, RAW_COUNT + 2, false)
+    assert e.sold_item.len() > 0
     let a = std.bytes.Bytes.new()
     e.write(mut a)
     let r = Reader.new(a.view_of().to_vec())
@@ -618,13 +623,27 @@ test "save round trip is exact" {
     f.write(mut b)
     assert a.view_of() == b.view_of()
     assert f.money() == e.money() && f.stock(plate) == e.stock(plate) && f.charter == e.charter
-    // The loaded game goes on exactly like the original.
+    // The loaded game goes on exactly like the original, events included.
     let g = f
-    for _ in 0..2000 {
+    e.events.clear()
+    for t in 0..2000u64 {
         e.step(mut c)
         g.step(mut c)
+        let item = RAW_COUNT + 1 + (t % 30).to_u32()
+        e.produced_at(c, item, 3, 4)
+        g.produced_at(c, item, 3, 4)
+        if t % 9 == 0 {
+            e.delivered(c, plate, false)
+            g.delivered(c, plate, false)
+        }
     }
     assert g.money() == e.money() && g.rivals[0].progress == e.rivals[0].progress
+    assert g.events == e.events
+    let a2 = std.bytes.Bytes.new()
+    let b2 = std.bytes.Bytes.new()
+    e.write(mut a2)
+    g.write(mut b2)
+    assert a2.view_of() == b2.view_of()
 }
 
 test "a damaged save is refused, never trusted, never a trap" {

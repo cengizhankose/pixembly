@@ -1,0 +1,332 @@
+/// Save files: magic, version, seed, tick, catalog, economy, buildings with their contents, and a
+/// 64-bit FNV-1a checksum of everything before it. Loading validates every field; a damaged file
+/// gives None and never traps.
+namespace pix
+
+pub const SAVE_MAGIC: u32 = 0x4d58_5850
+
+priv fn sm_wv(mut out: std.bytes.Bytes, v: u64) {
+    let x = v
+    while x >= 0x80 {
+        out.push_byte(((x & 0x7f) | 0x80).to_u8())
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+
+/// An item index or NONE.
+priv fn sm_wi(mut out: std.bytes.Bytes, item: u32) {
+    sm_wv(mut out, if item == NONE { 0 } else { item.to_u64() + 1 })
+}
+
+priv fn sm_rv(mut r: Reader) -> u64 {
+    let v: u64 = 0
+    for i in 0..10u64 {
+        let b = r.u8()
+        if i == 9 && b > 1 { r.bad = true }
+        v = v | ((b & 0x7f).to_u64() << (7 * i))
+        if b & 0x80 == 0 { return v }
+    }
+    r.bad = true
+    0
+}
+
+/// A varint that must fit below `limit`; anything else marks the reader bad.
+priv fn sm_rl(mut r: Reader, limit: u64) -> u64 {
+    let v = sm_rv(mut r)
+    if v >= limit {
+        r.bad = true
+        return 0
+    }
+    v
+}
+
+/// An item index below `len`, or NONE.
+priv fn sm_ri(mut r: Reader, len: u32) -> u32 {
+    let v = sm_rv(mut r)
+    if v == 0 { return NONE }
+    if v > len.to_u64() {
+        r.bad = true
+        return NONE
+    }
+    (v - 1).to_u32()
+}
+
+priv fn sm_rb(mut r: Reader, limit: u8) -> u8 {
+    let b = r.u8()
+    if b > limit { r.bad = true }
+    b
+}
+
+@overflow(wrap)
+pub fn sm_checksum(b: [u8], n: u64) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..n { h = (h ^ b[i].to_u64()) * 0x0000_0100_0000_01b3 }
+    h
+}
+
+/// Writes the save into the world's buffer and returns its length.
+pub fn World.save(mut w: World) -> u32 {
+    let out = std.mem.replace(mut w.sbuf, std.bytes.Bytes.new())
+    out.clear()
+    out.push_u32_le(SAVE_MAGIC)
+    out.push_u32_le(VERSION)
+    out.push_u32_le(w.seed)
+    out.push_u32_le(w.tick)
+    w.cat.write(mut out)
+    w.eco.write(mut out)
+    sm_write_world(w, mut out)
+    let sum = sm_checksum(out.view_of(), out.len())
+    out.push_u64_le(sum)
+    w.sbuf = out
+    w.sbuf.len().to_u32()
+}
+
+priv fn sm_write_world(w: World, mut out: std.bytes.Bytes) {
+    let slots = w.k.len()
+    sm_wv(mut out, slots)
+    sm_wv(mut out, w.next_id.to_u64())
+    sm_wv(mut out, w.freeslots.len())
+    for f in w.freeslots { sm_wv(mut out, f.to_u64()) }
+    sm_wv(mut out, w.count.to_u64())
+    let prev: u64 = 0
+    for b in 0..slots {
+        let k = w.k[b].to_u32()
+        if k == 0 { continue }
+        sm_wv(mut out, b - prev)
+        prev = b + 1
+        out.push_byte(w.k[b])
+        out.push_byte(w.d[b])
+        out.push_byte(w.bx[b])
+        out.push_byte(w.by[b])
+        sm_wv(mut out, w.id[b].to_u64())
+        sm_wv(mut out, w.paid[b].to_u64())
+        out.push_byte(w.flags[b])
+        out.push_byte(w.status[b])
+        if sm_is_conv(k) {
+            sm_wi(mut out, w.pair[b])
+            out.push_byte(w.rr[b])
+            out.push_byte(w.shape[b])
+            if k == K_SORTER { sm_wi(mut out, w.ma[b]) }
+            let base = w.lb[b].to_u64()
+            out.push_byte(w.ln[b])
+            for i in 0..w.ln[b].to_u64() {
+                sm_wv(mut out, w.pi[base + i].to_u64())
+                out.push_byte(w.pp[base + i])
+                out.push_byte(w.pa[base + i])
+            }
+        } else if k == K_EXTRACTOR {
+            sm_wv(mut out, w.mp[b].to_u64())
+            out.push_byte(w.mon[b])
+        } else if sm_is_machine(k) {
+            sm_wi(mut out, w.ma[b])
+            out.push_byte(w.man[b])
+            sm_wi(mut out, w.mb[b])
+            out.push_byte(w.mbn[b])
+            sm_wi(mut out, w.mw[b])
+            sm_wi(mut out, w.mia[b])
+            sm_wi(mut out, w.mib[b])
+            sm_wv(mut out, w.mp[b].to_u64())
+            sm_wv(mut out, w.mn[b].to_u64())
+            sm_wv(mut out, w.ms[b].to_u64())
+            out.push_byte(w.mon[b])
+            sm_wi(mut out, w.mo0[b])
+            sm_wi(mut out, w.mo1[b])
+        } else if k == K_DRIVE {
+            out.push_byte(w.man[b])
+            out.push_byte(w.mbn[b])
+            out.push_byte(w.mon[b])
+            sm_wv(mut out, w.mp[b].to_u64())
+            sm_wv(mut out, w.mn[b].to_u64())
+        }
+    }
+    sm_wv(mut out, w.extracted)
+    sm_wv(mut out, w.crafted_in)
+    sm_wv(mut out, w.crafted_out)
+    sm_wv(mut out, w.delivered)
+    sm_wv(mut out, w.burned)
+    sm_wv(mut out, w.warehoused)
+}
+
+/// Rebuilds a world from save bytes; None for anything damaged, truncated or forged.
+pub fn World.load(bytes: [u8]) -> Option<World> {
+    let n = bytes.len()
+    if n < 24 { return .None }
+    let stored: u64 = 0
+    for i in 0..8u64 { stored = stored | (bytes[n - 8 + i].to_u64() << (8 * i)) }
+    if sm_checksum(bytes, n - 8) != stored { return .None }
+    let copy: Vec<u8> = Vec.with_capacity<u8>(n - 8)
+    for i in 0..n - 8 { copy.push(bytes[i]) }
+    let r = Reader.new(move copy)
+    if r.u32() != SAVE_MAGIC || r.u32() != VERSION { return .None }
+    let seed = r.u32()
+    let tick = r.u32()
+    // Far below where `tick + 1` or the next building id could overflow.
+    if r.bad || tick >= 0x7000_0000 { return .None }
+    let .Some(cat) = Catalog.read(mut r) else { return .None }
+    let .Some(eco) = Economy.read(mut r) else { return .None }
+    if r.bad { return .None }
+    let w = World.blank(seed, move cat, move eco)
+    w.generate()
+    w.tick = tick
+    if !sm_read_world(mut w, mut r) { return .None }
+    .Some(w)
+}
+
+priv fn sm_read_world(mut w: World, mut r: Reader) -> bool {
+    let slots = sm_rl(mut r, SM_TILES + 1)
+    let next_id = sm_rl(mut r, 0x7000_0000).to_u32()
+    if r.bad { return false }
+    for _ in 0..slots { let _ = sm_new_slot(mut w) }
+    w.next_id = next_id
+    let nfree = sm_rl(mut r, slots + 1)
+    let free_mark: Vec<u8> = Vec.filled(slots, 0u8)
+    for _ in 0..nfree {
+        let f = sm_rl(mut r, slots)
+        if r.bad || free_mark[f] != 0 { return false }
+        free_mark[f] = 1
+        w.freeslots.push(f.to_u32())
+    }
+    let count = sm_rl(mut r, slots + 1)
+    if r.bad || count + nfree != slots { return false }
+    let items = w.cat.len()
+    let prev: u64 = 0
+    for _ in 0..count {
+        let b64 = prev + sm_rl(mut r, slots)
+        if r.bad || b64 >= slots || free_mark[b64] != 0 { return false }
+        prev = b64 + 1
+        let b = b64.to_u32()
+        let k = r.u8().to_u32()
+        let dd = r.u8()
+        let x = r.u8().to_i32()
+        let y = r.u8().to_i32()
+        if r.bad || k == 0 || k >= KIND_COUNT || dd > 3 { return false }
+        let s = sm_size(k)
+        if x > 256 - s || y > 256 - s { return false }
+        for yy in y..y + s {
+            for xx in x..x + s {
+                if w.tile[sm_ti(xx, yy)] != NONE { return false }
+                w.tile[sm_ti(xx, yy)] = b
+            }
+        }
+        w.k[b] = k.to_u8()
+        w.d[b] = dd
+        w.bx[b] = x.to_u8()
+        w.by[b] = y.to_u8()
+        w.id[b] = sm_rl(mut r, next_id.to_u64()).to_u32()
+        w.paid[b] = sm_rl(mut r, 0x1_0000_0000).to_u32()
+        w.flags[b] = sm_rb(mut r, 3)
+        w.status[b] = sm_rb(mut r, 3)
+        w.count += 1
+        if sm_is_conv(k) {
+            w.pair[b] = sm_ri(mut r, slots.to_u32())
+            w.rr[b] = sm_rb(mut r, 2)
+            w.shape[b] = sm_rb(mut r, 2)
+            if k == K_SORTER { w.ma[b] = sm_ri(mut r, items) }
+            let ln = r.u8().to_u32()
+            if r.bad || ln > sm_cap_of(k) { return false }
+            sm_alloc_lane(mut w, b, sm_cap_of(k))
+            let base = w.lb[b].to_u64()
+            for i in 0..ln.to_u64() {
+                w.pi[base + i] = sm_rl(mut r, items.to_u64()).to_u32()
+                w.pp[base + i] = sm_rb(mut r, (SM_UNIT * SM_TUNNEL_REACH.to_u32()).to_u8())
+                w.pa[base + i] = r.u8()
+            }
+            w.ln[b] = ln.to_u8()
+            w.le[b] = SM_UNIT.to_u8()
+        } else if k == K_EXTRACTOR {
+            let dep = w.deposit[sm_ti(x, y)]
+            if dep == 0 { return false }
+            w.ma[b] = (dep - 1).to_u32()
+            w.mp[b] = sm_rl(mut r, SM_EXTRACT_TICKS.to_u64()).to_u16()
+            w.mon[b] = sm_rb(mut r, 1)
+            if w.mon[b] == 1 { w.mo0[b] = w.ma[b] }
+        } else if sm_is_machine(k) {
+            w.ma[b] = sm_ri(mut r, items)
+            w.man[b] = sm_rb(mut r, 2)
+            w.mb[b] = sm_ri(mut r, items)
+            w.mbn[b] = sm_rb(mut r, 2)
+            w.mw[b] = sm_ri(mut r, items)
+            w.mia[b] = sm_ri(mut r, items)
+            w.mib[b] = sm_ri(mut r, items)
+            let mp = sm_rv(mut r)
+            w.mn[b] = sm_rl(mut r, 60001).to_u16()
+            if mp > w.mn[b].to_u64() { return false }
+            w.mp[b] = mp.to_u16()
+            w.ms[b] = sm_rl(mut r, w.tick.to_u64() + 1).to_u32()
+            w.mon[b] = sm_rb(mut r, 2)
+            w.mo0[b] = sm_ri(mut r, items)
+            w.mo1[b] = sm_ri(mut r, items)
+            if r.bad || !sm_machine_ok(w, b) { return false }
+        } else if k == K_DRIVE {
+            w.man[b] = r.u8()
+            w.mbn[b] = r.u8()
+            w.mon[b] = r.u8()
+            w.mp[b] = sm_rl(mut r, 901).to_u16()
+            w.mn[b] = sm_rl(mut r, 901).to_u16()
+            if w.man[b].to_u32() + w.mbn[b].to_u32() + w.mon[b].to_u32() > SM_DRIVE_HOLD { return false }
+        }
+        if r.bad { return false }
+    }
+    w.extracted = sm_rv(mut r)
+    w.crafted_in = sm_rv(mut r)
+    w.crafted_out = sm_rv(mut r)
+    w.delivered = sm_rv(mut r)
+    w.burned = sm_rv(mut r)
+    w.warehoused = sm_rv(mut r)
+    if r.bad || r.at != r.bytes.len() { return false }
+    sm_finish_load(mut w)
+}
+
+priv fn sm_machine_ok(w: World, b: u32) -> bool {
+    let k = w.k[b].to_u32()
+    if w.ma[b] == NONE && w.man[b] != 0 { return false }
+    if sm_single(k) && w.mb[b] != NONE { return false }
+    if w.mb[b] == NONE && w.mbn[b] != 0 { return false }
+    if w.mw[b] != NONE && w.mia[b] == NONE { return false }
+    if w.mon[b] >= 1 && w.mo0[b] == NONE { return false }
+    if w.mon[b] == 2 && w.mo1[b] == NONE { return false }
+    true
+}
+
+/// Derived state: tunnel pairs and lengths, belt shapes, drive cover, asset value.
+priv fn sm_finish_load(mut w: World) -> bool {
+    let slots = w.k.len()
+    for i in 0..slots {
+        let b = i.to_u32()
+        let k = w.k[i].to_u32()
+        if k == 0 { continue }
+        if k == K_TUNNEL {
+            let o = w.pair[b]
+            if o == NONE {
+                if w.shape[b] == 0 { w.le[b] = SM_GAP.to_u8() }
+            } else {
+                if w.k[o].to_u32() != K_TUNNEL || w.pair[o] != b || w.d[o] != w.d[b] || w.shape[o] == w.shape[b] { return false }
+                if w.shape[b] == 0 {
+                    let dd = w.d[b].to_u32()
+                    let dist = (w.bx[o].to_i32() - w.bx[b].to_i32()) * sm_dx(dd) + (w.by[o].to_i32() - w.by[b].to_i32()) * sm_dy(dd)
+                    let aligned = if sm_dx(dd) == 0 { w.bx[o] == w.bx[b] } else { w.by[o] == w.by[b] }
+                    if !aligned || dist < 1 || dist > SM_TUNNEL_REACH { return false }
+                    w.le[b] = (SM_UNIT.to_i32() * dist).to_u8()
+                }
+            }
+        } else if sm_is_conv(k) {
+            if w.pair[b] != NONE { return false }
+            if k != K_BELT && k != K_EXPRESS && w.shape[b] != 0 { return false }
+        }
+        if sm_is_conv(k) {
+            let base = w.lb[b].to_u64()
+            for j in 0..w.ln[b].to_u64() {
+                if w.pp[base + j] > w.le[b] { return false }
+                if j > 0 && w.pp[base + j] > w.pp[base + j - 1] { return false }
+            }
+        }
+        if k == K_DRIVE && w.mp[b] > 0 { sm_cover(mut w, b, true) }
+        w.assets += sm_value(w, b)
+    }
+    for i in 0..slots {
+        let k = w.k[i].to_u32()
+        if k == K_BELT || k == K_EXPRESS { sm_shape(mut w, i.to_u32()) }
+    }
+    true
+}

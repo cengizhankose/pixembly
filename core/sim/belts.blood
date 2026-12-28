@@ -1,0 +1,469 @@
+/// Belts, express belts, tunnels, splitters and sorters: lanes of items with positions.
+///
+/// A lane holds items sorted head first, each at a position in 0..=E along the tile (8 per tile),
+/// at least `SM_GAP` apart. Each tick lanes are processed downstream first: a depth-first walk
+/// from every lane resolves its successors before the lane itself, so a compressed line moves as
+/// a whole whatever order it was built in, and nothing about the order is stored or rebuilt.
+/// A closed loop shows up as a successor that is still on the walk's stack; there the lane assumes
+/// the successor's tail moves on as fast as both lanes allow, so a packed loop keeps turning.
+namespace pix
+
+pub const EN_NONE: u32 = 0
+/// Enters at position 0: the back edge, the start of a curve, or a tunnel exit from its entrance.
+pub const EN_BACK: u32 = 1
+/// Joins at the centre from the left or the right side, drifting in sideways.
+pub const EN_LEFT: u32 = 2
+pub const EN_RIGHT: u32 = 3
+
+/// Offer modes.
+pub const OF_PEEK: u32 = 0
+pub const OF_PREDICT: u32 = 1
+pub const OF_DO: u32 = 2
+
+/// How an item from `src` entering conveyor `t` through its `edge` joins it.
+pub fn sm_entry(w: World, t: u32, src: u32, edge: u32) -> u32 {
+    let k = w.k[t].to_u32()
+    let dd = w.d[t].to_u32()
+    if k == K_TUNNEL {
+        if w.shape[t] == 1 { return if src != NONE && w.pair[t] == src { EN_BACK } else { EN_NONE } }
+        return if edge == sm_opp(dd) { EN_BACK } else { EN_NONE }
+    }
+    if sm_is_router(k) { return if edge == sm_opp(dd) { EN_BACK } else { EN_NONE } }
+    if edge == sm_opp(dd) { return EN_BACK }
+    if edge == dd { return EN_NONE }
+    if edge == sm_left(dd) { return if w.shape[t] == 1 { EN_BACK } else { EN_LEFT } }
+    if w.shape[t] == 2 { EN_BACK } else { EN_RIGHT }
+}
+
+/// Where a lane's head goes: (target slot, edge of the target it enters through).
+pub fn sm_target(w: World, b: u32) -> (u32, u32) {
+    let dd = w.d[b].to_u32()
+    if w.k[b].to_u32() == K_TUNNEL && w.shape[b] == 0 { return (w.pair[b], 0) }
+    (w.next_to(b, dd), sm_opp(dd))
+}
+
+/// Successor `i` (0..2) of conveyor `b` for the downstream-first walk.
+pub fn sm_succ(w: World, b: u32, i: u32) -> u32 {
+    let k = w.k[b].to_u32()
+    let dd = w.d[b].to_u32()
+    if sm_is_router(k) {
+        let o = if i == 0 { dd } else if i == 1 { sm_left(dd) } else { sm_right(dd) }
+        return w.next_to(b, o)
+    }
+    if i != 0 { return NONE }
+    if k == K_TUNNEL && w.shape[b] == 0 { return w.pair[b] }
+    w.next_to(b, dd)
+}
+
+priv fn sm_lat(a: u8) -> u32 { ((a & AUX_LAT) >> 2).to_u32() }
+
+/// Moves item `j` of lane base `base` from `p` to `np`; a sideways drift shrinks as it moves.
+priv fn sm_set_pos(mut w: World, j: u64, p: u32, np: u32) {
+    w.pp[j] = np.to_u8()
+    let a = w.pa[j]
+    let lat = sm_lat(a)
+    if lat > 0 && np > p {
+        let m = std.num.min(lat, np - p)
+        let nl = lat - m
+        let keep: u8 = if nl == 0 { 0 } else { a & AUX_LAT_RIGHT }
+        w.pa[j] = (a & AUX_ROUTE) | (a & AUX_PRED) | keep | (nl << 2).to_u8()
+    }
+}
+
+priv fn sm_clamp(want: i32, lo: i32, hi: i32) -> u32 {
+    let x = if want < hi { want } else { hi }
+    (if x > lo { x } else { lo }).to_u32()
+}
+
+/// Removes item `i` from lane `b`, keeping order.
+pub fn sm_lane_remove(mut w: World, b: u32, i: u32) {
+    let base = w.lb[b].to_u64()
+    let n = w.ln[b].to_u64()
+    let j = i.to_u64()
+    while j + 1 < n {
+        w.pi[base + j] = w.pi[base + j + 1]
+        w.pp[base + j] = w.pp[base + j + 1]
+        w.pa[base + j] = w.pa[base + j + 1]
+        j += 1
+    }
+    w.ln[b] = (n - 1).to_u8()
+}
+
+/// Inserts an item at index `i` of lane `b` (the caller checked room and order).
+pub fn sm_lane_insert(mut w: World, b: u32, i: u32, item: u32, pos: u32, aux: u8) {
+    let base = w.lb[b].to_u64()
+    let n = w.ln[b].to_u64()
+    let j = n
+    while j > i.to_u64() {
+        w.pi[base + j] = w.pi[base + j - 1]
+        w.pp[base + j] = w.pp[base + j - 1]
+        w.pa[base + j] = w.pa[base + j - 1]
+        j -= 1
+    }
+    w.pi[base + j] = item
+    w.pp[base + j] = pos.to_u8()
+    w.pa[base + j] = aux
+    w.ln[b] = (n + 1).to_u8()
+}
+
+/// Position of the last item of lane `t` plus its predicted advance, or -1 when empty.
+priv fn sm_tail(w: World, t: u32, with_pred: bool) -> i32 {
+    let n = w.ln[t].to_u64()
+    if n == 0 { return -1 }
+    let j = w.lb[t].to_u64() + n - 1
+    let p = w.pp[j].to_i32()
+    if with_pred { p + (w.pa[j] & AUX_PRED).to_i32() } else { p }
+}
+
+/// Hands `item` from `src` to building `t` through `t`'s `edge`. `over` is how far past the edge it
+/// would get this tick; `virt` is how far the target's tail is assumed to move first (loops).
+/// Only `OF_DO` changes anything.
+pub fn sm_offer(mut w: World, src: u32, t: u32, edge: u32, item: u32, over: u32, virt: u32, mode: u32) -> bool {
+    if t == NONE { return false }
+    let k = w.k[t].to_u32()
+    if !sm_is_conv(k) { return sm_accept(mut w, t, edge, item, mode) }
+    let e = sm_entry(w, t, src, edge)
+    if e == EN_NONE { return false }
+    let n = w.ln[t].to_u32()
+    if n >= sm_cap_of(k) { return false }
+    let base = w.lb[t].to_u64()
+    if e == EN_BACK {
+        if n > 0 && w.pp[base + n.to_u64() - 1].to_u32() + virt < over + SM_GAP { return false }
+        if mode == OF_DO { sm_lane_insert(mut w, t, n, item, over, 0) }
+    } else {
+        let at: u32 = 0
+        for i in 0..n {
+            let p = w.pp[base + i.to_u64()].to_u32()
+            if p > 0 && p < 2 * SM_GAP { return false }
+            if p >= 2 * SM_GAP { at = i + 1 }
+        }
+        if mode == OF_DO {
+            let side: u8 = if e == EN_RIGHT { AUX_LAT_RIGHT } else { 0 }
+            sm_lane_insert(mut w, t, at, item, SM_GAP, side | (SM_GAP << 2).to_u8())
+        }
+    }
+    if mode == OF_DO && w.done[t] == w.tick + 1 { sm_pred(mut w, t) }
+    true
+}
+
+/// One tick of conveyor `b`; its successors are already done (or on the stack: a loop).
+pub fn sm_lane_step(mut w: World, b: u32, stamp: u32) {
+    let n = w.ln[b].to_u32()
+    if n == 0 { return }
+    let k = w.k[b].to_u32()
+    if sm_is_router(k) {
+        sm_router_step(mut w, b, stamp)
+        return
+    }
+    let v = sm_speed(k).to_i32()
+    let ee = w.le[b].to_i32()
+    let base = w.lb[b].to_u64()
+    let (t, edge) = sm_target(w, b)
+    let tk = w.kind(t)
+    let conv = sm_is_conv(tk)
+    let virt: u32 = if conv && w.seen[t] == stamp && w.done[t] != stamp { std.num.min(v.to_u32(), sm_speed(tk)) } else { 0 }
+    let straight = conv && sm_entry(w, t, b, edge) == EN_BACK
+    let bound = ee
+    if straight {
+        let tail = sm_tail(w, t, false)
+        if tail >= 0 { bound = std.num.min(bound, ee + tail + virt.to_i32() - SM_GAP.to_i32()) }
+    }
+    let p0 = w.pp[base].to_i32()
+    let want = p0 + v
+    let next_bound: i32 = 0
+    let first: u32 = 0
+    let moved = false
+    if want >= ee && t != NONE {
+        let over = (want - ee).to_u32()
+        if sm_offer(mut w, b, t, edge, w.pi[base], over, virt, OF_DO) {
+            sm_lane_remove(mut w, b, 0)
+            next_bound = if straight { ee + over.to_i32() - SM_GAP.to_i32() } else if conv { ee - SM_GAP.to_i32() } else { ee }
+            moved = true
+        }
+    }
+    if !moved {
+        let np = sm_clamp(want, p0, bound)
+        sm_set_pos(mut w, base, p0.to_u32(), np)
+        next_bound = np.to_i32() - SM_GAP.to_i32()
+        first = 1
+    }
+    let m = w.ln[b].to_u32()
+    for i in first..m {
+        let j = base + i.to_u64()
+        let p = w.pp[j].to_i32()
+        let np = sm_clamp(p + v, p, next_bound)
+        sm_set_pos(mut w, j, p.to_u32(), np)
+        next_bound = np.to_i32() - SM_GAP.to_i32()
+    }
+    sm_pred(mut w, b)
+}
+
+pub fn sm_route_dir(dd: u32, r: u32) -> u32 { if r == 1 { dd } else if r == 2 { sm_left(dd) } else { sm_right(dd) } }
+
+/// Picks an output for `item` at the centre of splitter or sorter `b`: 0 when none can take it now.
+priv fn sm_route(mut w: World, b: u32, item: u32) -> u32 {
+    let dd = w.d[b].to_u32()
+    if w.k[b].to_u32() == K_SPLITTER {
+        let start = w.rr[b].to_u32() % 3
+        for i in 0..3u32 {
+            let c = (start + i) % 3
+            let o = sm_route_dir(dd, c + 1)
+            if sm_offer(mut w, b, w.next_to(b, o), sm_opp(o), item, 0, 0, OF_PEEK) {
+                w.rr[b] = ((c + 1) % 3).to_u8()
+                return c + 1
+            }
+        }
+        return 0
+    }
+    if item == w.ma[b] {
+        return if sm_offer(mut w, b, w.next_to(b, dd), sm_opp(dd), item, 0, 0, OF_PEEK) { 1 } else { 0 }
+    }
+    let start = w.rr[b].to_u32() % 2
+    for i in 0..2u32 {
+        let r = 2 + (start + i) % 2
+        let o = sm_route_dir(dd, r)
+        if sm_offer(mut w, b, w.next_to(b, o), sm_opp(o), item, 0, 0, OF_PEEK) {
+            w.rr[b] = if r == 2 { 1u8 } else { 0u8 }
+            return r
+        }
+    }
+    0
+}
+
+/// Splitter and sorter: items run to the centre, choose an output there, then run to that edge.
+priv fn sm_router_step(mut w: World, b: u32, stamp: u32) {
+    let _ = stamp
+    let v: i32 = 2
+    let ee: i32 = SM_UNIT.to_i32()
+    let mid: i32 = SM_GAP.to_i32()
+    let base = w.lb[b].to_u64()
+    let dd = w.d[b].to_u32()
+    let next_bound: i32 = 1000
+    let i: u32 = 0
+    let first = true
+    while i < w.ln[b].to_u32() {
+        let j = base + i.to_u64()
+        let p = w.pp[j].to_i32()
+        let a = w.pa[j]
+        let r = (a >> 6).to_u32()
+        let want = p + v
+        if r != 0 && first && want >= ee {
+            let o = sm_route_dir(dd, r)
+            if sm_offer(mut w, b, w.next_to(b, o), sm_opp(o), w.pi[j], (want - ee).to_u32(), 0, OF_DO) {
+                sm_lane_remove(mut w, b, i)
+                next_bound = ee - SM_GAP.to_i32()
+                first = false
+                continue
+            }
+        }
+        first = false
+        let lim = std.num.min(want, next_bound)
+        let np: u32 = 0
+        if r != 0 {
+            np = sm_clamp(lim, p, ee)
+        } else if lim >= mid {
+            let nr = sm_route(mut w, b, w.pi[j])
+            if nr != 0 {
+                w.pa[j] = (a & ~AUX_ROUTE) | (nr << 6).to_u8()
+                np = sm_clamp(lim, p, ee)
+            } else {
+                np = sm_clamp(lim, p, mid)
+            }
+        } else {
+            np = sm_clamp(lim, p, ee)
+        }
+        w.pp[j] = np.to_u8()
+        next_bound = np.to_i32() - SM_GAP.to_i32()
+        i += 1
+    }
+    sm_pred(mut w, b)
+}
+
+/// Predicted advance of every item of lane `b` next tick, for drawing between ticks. Uses the
+/// successor's own prediction, so a compressed line predicts as one and a stuck item predicts 0.
+pub fn sm_pred(mut w: World, b: u32) {
+    let n = w.ln[b].to_u32()
+    if n == 0 { return }
+    let k = w.k[b].to_u32()
+    let v = sm_speed(k).to_i32()
+    let ee = w.le[b].to_i32()
+    let base = w.lb[b].to_u64()
+    let p0 = w.pp[base].to_i32()
+    let pr: i32 = 0
+    if sm_is_router(k) {
+        let r = (w.pa[base] >> 6).to_u32()
+        if r == 0 || p0 + v < ee {
+            pr = v
+        } else {
+            let o = sm_route_dir(w.d[b].to_u32(), r)
+            let ok = sm_offer(mut w, b, w.next_to(b, o), sm_opp(o), w.pi[base], (p0 + v - ee).to_u32(), 0, OF_PREDICT)
+            pr = if ok { v } else { ee - p0 }
+        }
+    } else {
+        let (t, edge) = sm_target(w, b)
+        let tk = w.kind(t)
+        let straight = sm_is_conv(tk) && sm_entry(w, t, b, edge) == EN_BACK
+        let lim = ee
+        let tp: u32 = 0
+        if straight {
+            let tail = sm_tail(w, t, true)
+            if tail >= 0 {
+                lim = std.num.min(lim, ee + tail - SM_GAP.to_i32())
+                tp = (w.pa[w.lb[t].to_u64() + w.ln[t].to_u64() - 1] & AUX_PRED).to_u32()
+            }
+        }
+        if p0 + v < ee || t == NONE {
+            pr = lim - p0
+        } else {
+            let ok = sm_offer(mut w, b, t, edge, w.pi[base], (p0 + v - ee).to_u32(), tp, OF_PREDICT)
+            pr = if ok { v } else { lim - p0 }
+        }
+    }
+    let prev = p0 + sm_clamp(pr, 0, v).to_i32()
+    w.pa[base] = (w.pa[base] & ~AUX_PRED) | sm_clamp(pr, 0, v).to_u8()
+    for i in 1..n {
+        let j = base + i.to_u64()
+        let p = w.pp[j].to_i32()
+        let q = sm_clamp(prev - SM_GAP.to_i32() - p, 0, v)
+        w.pa[j] = (w.pa[j] & ~AUX_PRED) | q.to_u8()
+        prev = p + q.to_i32()
+    }
+}
+
+/// All conveyors, downstream first, with an explicit stack (no recursion, no allocation).
+pub fn sm_belts(mut w: World) {
+    let stamp = w.tick + 1
+    let slots = w.k.len()
+    for b0 in 0..slots {
+        if !sm_is_conv(w.k[b0].to_u32()) || w.seen[b0] == stamp { continue }
+        w.seen[b0] = stamp
+        w.stack.push(b0.to_u32())
+        while w.stack.len() > 0 {
+            let top = w.stack[w.stack.len() - 1]
+            let pushed = for i in 0..3u32 {
+                let s = sm_succ(w, top, i)
+                if s != NONE && sm_is_conv(w.k[s].to_u32()) && w.seen[s] != stamp {
+                    w.seen[s] = stamp
+                    w.stack.push(s)
+                    break true
+                }
+            } else {
+                false
+            }
+            if pushed { continue }
+            sm_lane_step(mut w, top, stamp)
+            w.done[top] = stamp
+            w.stack.truncate(w.stack.len() - 1)
+        }
+    }
+}
+
+// ── Shapes and tunnels ─────────────────────────────────────────────────────
+
+/// Does conveyor `n` put items out toward direction `toward`? Curves only form from conveyors.
+pub fn sm_feeds(w: World, n: u32, toward: u32) -> bool {
+    if n == NONE { return false }
+    let k = w.k[n].to_u32()
+    let dd = w.d[n].to_u32()
+    if k == K_BELT || k == K_EXPRESS { return dd == toward }
+    if k == K_TUNNEL { return w.shape[n] == 1 && dd == toward }
+    if sm_is_router(k) { return toward != sm_opp(dd) }
+    false
+}
+
+/// Belt shape: 1 curve from the left, 2 curve from the right, 0 straight.
+pub fn sm_shape(mut w: World, b: u32) {
+    let k = w.k[b].to_u32()
+    if k != K_BELT && k != K_EXPRESS { return }
+    let dd = w.d[b].to_u32()
+    let back = sm_feeds(w, w.next_to(b, sm_opp(dd)), dd)
+    let l = sm_feeds(w, w.next_to(b, sm_left(dd)), sm_right(dd))
+    let r = sm_feeds(w, w.next_to(b, sm_right(dd)), sm_left(dd))
+    w.shape[b] = if !back && l && !r { 1 } else if !back && r && !l { 2 } else { 0 }
+}
+
+/// Recomputes belt shapes around a changed rectangle.
+pub fn sm_refresh(mut w: World, x0: i32, y0: i32, x1: i32, y1: i32) {
+    for y in y0 - 1..y1 + 2 {
+        for x in x0 - 1..x1 + 2 {
+            let b = w.at(x, y)
+            if b != NONE { sm_shape(mut w, b) }
+        }
+    }
+}
+
+/// Decides the role of tunnel `b`: the exit of an unpaired entrance behind it, the entrance of an
+/// unpaired exit ahead of it, or else a new unpaired entrance. The nearest tunnel facing the same
+/// way decides; anything else may pass in between.
+pub fn sm_pair(mut w: World, b: u32) {
+    let dd = w.d[b].to_u32()
+    let x = w.bx[b].to_i32()
+    let y = w.by[b].to_i32()
+    w.pair[b] = NONE
+    for dist in 1..SM_TUNNEL_REACH + 1 {
+        let s = w.at(x - sm_dx(dd) * dist, y - sm_dy(dd) * dist)
+        if s == NONE || w.k[s].to_u32() != K_TUNNEL || w.d[s].to_u32() != dd { continue }
+        if w.shape[s] == 0 && w.pair[s] == NONE {
+            w.shape[b] = 1
+            sm_link(mut w, s, b, dist)
+            return
+        }
+        break
+    }
+    for dist in 1..SM_TUNNEL_REACH + 1 {
+        let s = w.at(x + sm_dx(dd) * dist, y + sm_dy(dd) * dist)
+        if s == NONE || w.k[s].to_u32() != K_TUNNEL || w.d[s].to_u32() != dd { continue }
+        if w.shape[s] == 1 && w.pair[s] == NONE {
+            w.shape[b] = 0
+            sm_link(mut w, b, s, dist)
+            return
+        }
+        break
+    }
+    w.shape[b] = 0
+    w.le[b] = SM_GAP.to_u8()
+}
+
+priv fn sm_link(mut w: World, ent: u32, ex: u32, dist: i32) {
+    w.pair[ent] = ex
+    w.pair[ex] = ent
+    w.le[ent] = (SM_UNIT.to_i32() * dist).to_u8()
+    w.le[ex] = SM_UNIT.to_u8()
+}
+
+/// Breaks the pairing of tunnel `b`. An entrance left alone keeps only what fits before its portal;
+/// items already underground go to the warehouse.
+pub fn sm_unpair(mut w: World, b: u32) {
+    let o = w.pair[b]
+    w.pair[b] = NONE
+    if w.shape[b] == 0 {
+        w.le[b] = SM_GAP.to_u8()
+        sm_spill(mut w, b, SM_GAP)
+    }
+    if o == NONE { return }
+    w.pair[o] = NONE
+    if w.shape[o] == 0 {
+        w.le[o] = SM_GAP.to_u8()
+        sm_spill(mut w, o, SM_GAP)
+    }
+}
+
+/// Moves the items of lane `b` past `limit` (and any beyond its capacity) to the warehouse.
+pub fn sm_spill(mut w: World, b: u32, limit: u32) {
+    let i: u32 = 0
+    while i < w.ln[b].to_u32() {
+        let j = w.lb[b].to_u64() + i.to_u64()
+        if w.pp[j].to_u32() > limit {
+            sm_to_warehouse(mut w, w.pi[j], 1)
+            sm_lane_remove(mut w, b, i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+pub fn sm_to_warehouse(mut w: World, item: u32, n: u32) {
+    if item == NONE || n == 0 { return }
+    w.eco.store(w.cat, item, n)
+    w.warehoused += n.to_u64()
+}

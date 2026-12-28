@@ -1,0 +1,286 @@
+/// Extractors, machines, Steam Drives, depots and the Exhibition Hall.
+namespace pix
+
+pub fn sm_single(k: u32) -> bool { k >= K_FURNACE && k <= K_LOOM }
+
+pub fn World.is_fuel(w: World, item: u32) -> bool {
+    item != NONE && (item == 2 || item == w.coke || item == w.charcoal)
+}
+
+pub fn World.boosted(w: World, b: u32) -> bool {
+    w.cover[sm_ti(w.bx[b].to_i32(), w.by[b].to_i32())] > 0
+}
+
+/// Building `t` takes `item` through its `edge`? Machines never take through their output side.
+pub fn sm_accept(mut w: World, t: u32, edge: u32, item: u32, mode: u32) -> bool {
+    let k = w.k[t].to_u32()
+    let doit = mode == OF_DO
+    if sm_is_machine(k) {
+        if edge == w.d[t].to_u32() { return false }
+        if w.ma[t] == NONE {
+            if doit {
+                w.ma[t] = item
+                w.man[t] = 1
+                w.ms[t] = w.tick
+            }
+            return true
+        }
+        if item == w.ma[t] {
+            if w.man[t] >= 2 { return false }
+            if doit { w.man[t] += 1 }
+            return true
+        }
+        if sm_single(k) { return false }
+        if w.mb[t] == NONE {
+            if doit {
+                w.mb[t] = item
+                w.mbn[t] = 1
+            }
+            return true
+        }
+        if item == w.mb[t] && w.mbn[t] < 2 {
+            if doit { w.mbn[t] += 1 }
+            return true
+        }
+        return false
+    }
+    if k == K_DEPOT || k == K_RAIL {
+        if doit {
+            w.eco.delivered(w.cat, item, k == K_RAIL)
+            w.delivered += 1
+        }
+        return true
+    }
+    if k == K_HALL {
+        if !doit { return w.eco.would_exhibit(w.cat, item) }
+        if w.eco.exhibit(w.cat, item) {
+            w.delivered += 1
+            return true
+        }
+        return false
+    }
+    if k == K_DRIVE {
+        if !w.is_fuel(item) || w.man[t].to_u32() + w.mbn[t].to_u32() + w.mon[t].to_u32() >= SM_DRIVE_HOLD { return false }
+        if doit {
+            if item == 2 { w.man[t] += 1 } else if item == w.coke { w.mbn[t] += 1 } else { w.mon[t] += 1 }
+        }
+        return true
+    }
+    false
+}
+
+/// Everything that is not a conveyor, in slot order. Runs before the belts each tick.
+pub fn sm_machines(mut w: World) {
+    let slots = w.k.len()
+    for i in 0..slots {
+        let b = i.to_u32()
+        let k = w.k[i].to_u32()
+        if k == K_EXTRACTOR {
+            sm_extract(mut w, b)
+        } else if sm_is_machine(k) {
+            sm_work(mut w, b)
+        } else if k == K_DRIVE {
+            sm_burn(mut w, b)
+        }
+    }
+}
+
+priv fn sm_front(mut w: World, b: u32, item: u32) -> bool {
+    let dd = w.d[b].to_u32()
+    let t = w.next_to(b, dd)
+    sm_offer(mut w, b, t, sm_opp(dd), item, 0, 0, OF_DO)
+}
+
+priv fn sm_extract(mut w: World, b: u32) {
+    if w.mon[b] == 0 {
+        let step: u16 = if w.boosted(b) { 2 } else { 1 }
+        w.mp[b] += step
+        if w.mp[b] >= SM_EXTRACT_TICKS {
+            w.mp[b] = 0
+            w.mo0[b] = w.ma[b]
+            w.mon[b] = 1
+            w.extracted += 1
+        }
+    }
+    if w.mon[b] > 0 {
+        let item = w.mo0[b]
+        if sm_front(mut w, b, item) { w.mon[b] = 0 }
+    }
+    w.status[b] = if w.mon[b] > 0 { ST_BLOCKED } else { ST_WORKING }
+}
+
+priv fn sm_work(mut w: World, b: u32) {
+    if w.mon[b] > 0 {
+        let item = w.mo0[b]
+        if sm_front(mut w, b, item) {
+            w.mo0[b] = w.mo1[b]
+            w.mo1[b] = NONE
+            w.mon[b] -= 1
+        }
+    }
+    if w.mw[b] != NONE {
+        if w.mp[b] < w.mn[b] {
+            let step: u16 = if w.boosted(b) { 2 } else { 1 }
+            w.mp[b] = std.num.min(w.mp[b] + step, w.mn[b])
+        }
+        if w.mp[b] >= w.mn[b] && w.mon[b] < 2 {
+            let out = w.mw[b]
+            if w.mon[b] == 0 { w.mo0[b] = out } else { w.mo1[b] = out }
+            w.mon[b] += 1
+            w.crafted_in += if w.mib[b] == NONE { 1 } else { 2 }
+            w.crafted_out += 1
+            w.mw[b] = NONE
+            w.mia[b] = NONE
+            w.mib[b] = NONE
+            w.eco.produced_at(w.cat, out, w.bx[b].to_i32(), w.by[b].to_i32())
+        }
+    }
+    if w.mw[b] == NONE { sm_start(mut w, b) }
+    w.status[b] = if w.mw[b] == NONE { ST_IDLE } else if w.mp[b] >= w.mn[b] { ST_BLOCKED } else { ST_WORKING }
+}
+
+/// Starts a craft from the input slots when they allow one. Two-input machines craft (a, b), or
+/// (a, a) once only one kind has arrived for `SM_SOLO_TICKS` and two are waiting.
+priv fn sm_start(mut w: World, b: u32) {
+    let k = w.k[b].to_u32()
+    let a = w.ma[b]
+    if a == NONE { return }
+    let out: u32 = NONE
+    if sm_single(k) {
+        if w.man[b] == 0 { return }
+        w.man[b] -= 1
+        out = w.cat.craft(k, a, NONE)
+        w.mia[b] = a
+        w.mib[b] = NONE
+    } else {
+        let bb = w.mb[b]
+        if w.man[b] >= 1 && w.mbn[b] >= 1 {
+            w.man[b] -= 1
+            w.mbn[b] -= 1
+            out = w.cat.craft(k, a, bb)
+            w.mia[b] = a
+            w.mib[b] = bb
+        } else if bb == NONE && w.man[b] >= 2 && w.tick >= w.ms[b] && w.tick - w.ms[b] >= SM_SOLO_TICKS {
+            w.man[b] -= 2
+            out = w.cat.craft(k, a, a)
+            w.mia[b] = a
+            w.mib[b] = a
+        } else {
+            return
+        }
+    }
+    if w.man[b] == 0 && w.mbn[b] == 0 {
+        w.ma[b] = NONE
+        w.mb[b] = NONE
+    }
+    w.mw[b] = out
+    w.mp[b] = 0
+    let t = w.cat.ticks(k, out)
+    w.mn[b] = std.num.clamp(t, 1, 60000).to_u16()
+}
+
+priv fn sm_burn(mut w: World, b: u32) {
+    let before = w.mp[b] > 0
+    if w.mp[b] > 0 { w.mp[b] -= 1 }
+    if w.mp[b] == 0 {
+        let t: u16 = if w.man[b] > 0 {
+            w.man[b] -= 1
+            600
+        } else if w.mbn[b] > 0 {
+            w.mbn[b] -= 1
+            900
+        } else if w.mon[b] > 0 {
+            w.mon[b] -= 1
+            600
+        } else {
+            0
+        }
+        if t > 0 {
+            w.mp[b] = t
+            w.mn[b] = t
+            w.burned += 1
+        }
+    }
+    let after = w.mp[b] > 0
+    if before != after { sm_cover(mut w, b, after) }
+    w.status[b] = if after { ST_WORKING } else { ST_NO_FUEL }
+}
+
+/// A drive starts or stops burning: machines within `SM_DRIVE_RANGE` tiles count it.
+pub fn sm_cover(mut w: World, b: u32, on: bool) {
+    let x = w.bx[b].to_i32()
+    let y = w.by[b].to_i32()
+    for yy in y - SM_DRIVE_RANGE..y + SM_DRIVE_RANGE + 1 {
+        for xx in x - SM_DRIVE_RANGE..x + SM_DRIVE_RANGE + 1 {
+            if !sm_in(xx, yy) { continue }
+            let t = sm_ti(xx, yy)
+            if on { w.cover[t] += 1 } else if w.cover[t] > 0 { w.cover[t] -= 1 }
+        }
+    }
+}
+
+/// Items a building holds, as (item, count) pairs into `items`/`ns`; returns how many pairs.
+pub fn sm_held(w: World, b: u32, mut items: [u32; 16], mut ns: [u32; 16]) -> u64 {
+    let k = w.k[b].to_u32()
+    let c: u64 = 0
+    if sm_is_conv(k) {
+        let base = w.lb[b].to_u64()
+        for i in 0..w.ln[b].to_u64() {
+            items[c] = w.pi[base + i]
+            ns[c] = 1
+            c += 1
+        }
+        return c
+    }
+    if k == K_EXTRACTOR {
+        if w.mon[b] > 0 {
+            items[0] = w.mo0[b]
+            ns[0] = 1
+            c = 1
+        }
+        return c
+    }
+    if sm_is_machine(k) {
+        if w.ma[b] != NONE && w.man[b] > 0 {
+            items[c] = w.ma[b]
+            ns[c] = w.man[b].to_u32()
+            c += 1
+        }
+        if w.mb[b] != NONE && w.mbn[b] > 0 {
+            items[c] = w.mb[b]
+            ns[c] = w.mbn[b].to_u32()
+            c += 1
+        }
+        if w.mw[b] != NONE {
+            items[c] = w.mia[b]
+            ns[c] = 1
+            c += 1
+            if w.mib[b] != NONE {
+                items[c] = w.mib[b]
+                ns[c] = 1
+                c += 1
+            }
+        }
+        if w.mon[b] > 0 {
+            items[c] = w.mo0[b]
+            ns[c] = 1
+            c += 1
+        }
+        if w.mon[b] > 1 {
+            items[c] = w.mo1[b]
+            ns[c] = 1
+            c += 1
+        }
+        return c
+    }
+    if k == K_DRIVE {
+        items[0] = 2
+        ns[0] = w.man[b].to_u32()
+        items[1] = w.coke
+        ns[1] = w.mbn[b].to_u32()
+        items[2] = w.charcoal
+        ns[2] = w.mon[b].to_u32()
+        return 3
+    }
+    0
+}

@@ -9,7 +9,7 @@ pub fn Economy.produced_at(mut e: Economy, c: Catalog, item: u32, x: i32, y: i32
     if item >= c.len() { return }
     ec_grow(mut e, c.len())
     let f = ec_flag(e, item)
-    if e.tick >= e.shown_at[item.to_u64()] {
+    if item.to_u64() < e.shown_at.len() && e.tick >= e.shown_at[item.to_u64()] {
         e.shown_at[item.to_u64()] = e.tick + 20
         e.emit(EV_PRODUCED, item.to_i32(), x, y, 0, 0)
     }

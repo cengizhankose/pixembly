@@ -132,13 +132,15 @@ describe('core through web/src/core', () => {
     const t0 = performance.now();
     for (let i = 0; i < ticks; i++) core.step(1);
     const ms = (performance.now() - t0) / ticks;
+    const saved = core.save().length;
     console.log(
-      `timing: ${belts} belts, ${machines} machines, ${hud.buildings} buildings, ${hud.moving} items moving: ${ms.toFixed(3)} ms per tick`,
+      `timing: ${belts} belts, ${machines} machines, ${hud.buildings} buildings, ${hud.moving} items moving: ${ms.toFixed(3)} ms per tick; save ${(saved / 1024).toFixed(0)} KiB`,
     );
     expect(belts).toBeGreaterThanOrEqual(20_000);
     expect(machines).toBeGreaterThanOrEqual(2000);
     expect(hud.moving).toBeGreaterThan(1000);
     expect(ms).toBeLessThan(4);
+    expect(saved).toBeLessThan(1 << 20);
     core.drop();
   });
 });

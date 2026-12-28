@@ -1,41 +1,119 @@
 /// The Wasm surface. `web/src/core/core.ts` is the other half; `docs/CONTRACT.md` is the agreement.
+/// Every export takes the world out of its box and puts it back on every exit; nothing in between
+/// may trap (a trap would leave the box taken), so every argument is checked where it is used.
 namespace pix
 
-pub struct Probe { ticks: u32, log: Vec<u32> }
-
 @export("px_new")
-pub fn px_new(seed: u32) -> u64 { std.hot.box_new<Probe>(Probe { ticks: seed, log: [] }) }
+pub fn px_new(seed: u32) -> u64 { std.hot.box_new<World>(World.new(seed)) }
 
 @export("px_drop")
-pub fn px_drop(h: u64) -> bool { std.hot.try_box_drop<Probe>(h) }
+pub fn px_drop(h: u64) -> bool { std.hot.try_box_drop<World>(h) }
 
 @export("px_step")
 pub fn px_step(h: u64, ticks: u32) -> u32 {
-    let .Some(w) = std.hot.try_box_take<Probe>(h) else { return 0 }
-    defer { std.hot.box_put<Probe>(h, move w) }
-    for _ in 0..ticks {
-        w.ticks += 1
-        w.log.push(w.ticks)
-    }
-    w.ticks
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    for _ in 0..std.num.min(ticks, 72000) { w.step() }
+    w.tick
+}
+
+@export("px_command")
+pub fn px_command(h: u64, op: u32, a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return ERR_ARGUMENT }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.command(op, a, b, c, d)
+}
+
+@export("px_check")
+pub fn px_check(h: u64, kind: i32, x: i32, y: i32, dir: i32) -> i32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return ERR_ARGUMENT }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.place(kind, x, y, dir, true)
+}
+
+@export("px_map")
+pub fn px_map(h: u64, mut out: [u32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.map(mut out)
+}
+
+@export("px_buildings")
+pub fn px_buildings(h: u64, x0: i32, y0: i32, x1: i32, y1: i32, mut out: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.buildings(x0, y0, x1, y1, mut out)
+}
+
+@export("px_items")
+pub fn px_items(h: u64, x0: i32, y0: i32, x1: i32, y1: i32, alpha: f32, mut out: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.items(x0, y0, x1, y1, alpha, mut out)
 }
 
 @export("px_hud")
 pub fn px_hud(h: u64, mut out: [f64]) -> u32 {
-    let .Some(w) = std.hot.try_box_take<Probe>(h) else { return 0 }
-    defer { std.hot.box_put<Probe>(h, move w) }
-    if out.len() < 2 { return 0 }
-    out[0] = w.ticks.to_f64()
-    out[1] = w.log.len().to_f64()
-    2
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.hud(mut out)
+}
+
+/// Drains up to `out.len() / 6` events, oldest first.
+@export("px_events")
+pub fn px_events(h: u64, mut out: [i32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.drain_events(mut out)
+}
+
+@export("px_query")
+pub fn px_query(h: u64, what: u32, arg: i32) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.query(what, arg)
+}
+
+@export("px_query_read")
+pub fn px_query_read(h: u64, mut out: [u8]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    sm_copy_out(w.qbuf.view_of(), mut out)
+}
+
+@export("px_save")
+pub fn px_save(h: u64) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    w.save()
+}
+
+@export("px_save_read")
+pub fn px_save_read(h: u64, mut out: [u8]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    sm_copy_out(w.sbuf.view_of(), mut out)
 }
 
 @export("px_load")
 pub fn px_load(bytes: [u8]) -> u64 {
-    let copy: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
-    for b in bytes { copy.push(b) }
-    let r = Reader.new(move copy)
-    let t = r.u32()
-    if r.bad { return 0 }
-    px_new(t)
+    let .Some(w) = World.load(bytes) else { return 0 }
+    std.hot.box_new<World>(move w)
+}
+
+priv fn sm_copy_out(src: [u8], mut out: [u8]) -> u32 {
+    let n = std.num.min(src.len(), out.len())
+    for i in 0..n { out[i] = src[i] }
+    n.to_u32()
+}
+
+pub fn World.drain_events(mut w: World, mut out: [i32]) -> u32 {
+    let have = w.eco.events.len() / EVENT_STRIDE
+    let n = std.num.min(have, out.len() / EVENT_STRIDE)
+    let m = n * EVENT_STRIDE
+    for i in 0..m { out[i] = w.eco.events[i] }
+    let rest = w.eco.events.len() - m
+    for i in 0..rest { w.eco.events[i] = w.eco.events[i + m] }
+    w.eco.events.truncate(rest)
+    n.to_u32()
 }

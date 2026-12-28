@@ -49,10 +49,13 @@ pub fn ec_exhibit_score(e: Economy, c: Catalog) -> u64 {
     sum * (100 + 8 * (families - 1)) / 100
 }
 
-/// The hall takes an item: your own patent, not shown yet, while a slot is free.
+/// Would the hall take this item: your own patent, not shown yet, while a slot is free.
+pub fn Economy.would_exhibit(e: Economy, c: Catalog, item: u32) -> bool {
+    item < c.len() && ec_owner(e, item) == 1 && e.exhibits.len() < EXHIBIT_SLOTS && !e.exhibits.contains(item)
+}
+
 pub fn ec_exhibit_one(mut e: Economy, c: Catalog, item: u32) -> bool {
-    if item >= c.len() || ec_owner(e, item) != 1 || e.exhibits.len() >= EXHIBIT_SLOTS { return false }
-    if e.exhibits.contains(item) { return false }
+    if !e.would_exhibit(c, item) { return false }
     e.exhibits.push(item)
     true
 }

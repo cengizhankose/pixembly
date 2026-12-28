@@ -1,0 +1,303 @@
+/// What the host draws and asks about: building and item streams, the map, building JSON.
+namespace pix
+
+pub const SM_STRIDE: u64 = 8
+
+priv const SM_HALF_PI: f32 = 1.5707964
+
+/// sin and cos on 0..pi/2 without a host import.
+priv fn sm_sin(a: f32) -> f32 {
+    let a2 = a * a
+    a * (1.0 - a2 / 6.0 * (1.0 - a2 / 20.0 * (1.0 - a2 / 42.0)))
+}
+
+priv fn sm_cos(a: f32) -> f32 {
+    let a2 = a * a
+    1.0 - a2 / 2.0 * (1.0 - a2 / 12.0 * (1.0 - a2 / 30.0 * (1.0 - a2 / 56.0)))
+}
+
+/// Clamps a host rectangle to the map: (x0, y0, x1, y1) inclusive, or None when empty.
+priv fn sm_rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Option<(i32, i32, i32, i32)> {
+    let ax = std.num.max(x0, 0)
+    let ay = std.num.max(y0, 0)
+    let bx = std.num.min(x1, 255)
+    let by = std.num.min(y1, 255)
+    if ax > bx || ay > by { return .None }
+    .Some((ax, ay, bx, by))
+}
+
+/// Visible buildings, stride 8: x, y, kind, dir, shape, status, progress, id.
+pub fn World.buildings(w: World, x0: i32, y0: i32, x1: i32, y1: i32, mut out: [f32]) -> u32 {
+    let .Some((ax, ay, bx, by)) = sm_rect(x0, y0, x1, y1) else { return 0 }
+    let cap = out.len() / SM_STRIDE
+    let n: u64 = 0
+    for y in ay..by + 1 {
+        for x in ax..bx + 1 {
+            let b = w.tile[sm_ti(x, y)]
+            if b == NONE { continue }
+            let ox = w.bx[b].to_i32()
+            let oy = w.by[b].to_i32()
+            let here = ox == x && oy == y
+            let first_seen = (ox < ax || oy < ay) && x == std.num.max(ax, ox) && y == std.num.max(ay, oy)
+            if !here && !first_seen { continue }
+            if n >= cap { return n.to_u32() }
+            let k = w.k[b].to_u32()
+            let st = w.status[b].to_u32() | (if (sm_is_machine(k) || k == K_EXTRACTOR) && w.boosted(b) { 256u32 } else { 0u32 })
+            let o = n * SM_STRIDE
+            out[o] = ox.to_f32()
+            out[o + 1] = oy.to_f32()
+            out[o + 2] = k.to_f32()
+            out[o + 3] = w.d[b].to_f32()
+            out[o + 4] = w.shape[b].to_f32()
+            out[o + 5] = st.to_f32()
+            out[o + 6] = sm_progress(w, b)
+            out[o + 7] = w.id[b].to_f32()
+            n += 1
+        }
+    }
+    n.to_u32()
+}
+
+priv fn sm_progress(w: World, b: u32) -> f32 {
+    let k = w.k[b].to_u32()
+    if k == K_EXTRACTOR { return w.mp[b].to_f32() / SM_EXTRACT_TICKS.to_f32() }
+    if k == K_DRIVE || (sm_is_machine(k) && w.mw[b] != NONE) {
+        if w.mn[b] == 0 { return 0.0 }
+        return std.num.min(w.mp[b].to_f32() / w.mn[b].to_f32(), 1.0)
+    }
+    0.0
+}
+
+/// Moving items on visible conveyors, stride 8: x, y, shape, c0, c1, c2, item, carrier id.
+/// `alpha` (0..1) moves each item by the part of next tick's advance it is predicted to make;
+/// an item that cannot move next tick predicts 0 and stays put.
+pub fn World.items(w: World, x0: i32, y0: i32, x1: i32, y1: i32, alpha: f32, mut out: [f32]) -> u32 {
+    let .Some((cx0, cy0, cx1, cy1)) = sm_rect(x0, y0, x1, y1) else { return 0 }
+    let .Some((ax, ay, bx, by)) = sm_rect(cx0 - 1, cy0 - 1, cx1 + 1, cy1 + 1) else { return 0 }
+    let al: f32 = if alpha.is_nan() { 0.0 } else { std.num.clamp(alpha, 0.0, 1.0) }
+    let cap = out.len() / SM_STRIDE
+    let n: u64 = 0
+    for y in ay..by + 1 {
+        for x in ax..bx + 1 {
+            let b = w.tile[sm_ti(x, y)]
+            if b == NONE || !sm_is_conv(w.k[b].to_u32()) { continue }
+            let base = w.lb[b].to_u64()
+            for i in 0..w.ln[b].to_u64() {
+                if n >= cap { return n.to_u32() }
+                let j = base + i
+                let .Some((px, py)) = sm_item_at(w, b, j, al) else { continue }
+                let item = w.pi[j]
+                let it = w.cat.item(item)
+                let o = n * SM_STRIDE
+                out[o] = px
+                out[o + 1] = py
+                out[o + 2] = it.shape.to_f32()
+                out[o + 3] = it.c0.to_f32()
+                out[o + 4] = it.c1.to_f32()
+                out[o + 5] = it.c2.to_f32()
+                out[o + 6] = item.to_f32()
+                out[o + 7] = w.id[b].to_f32()
+                n += 1
+            }
+        }
+    }
+    n.to_u32()
+}
+
+/// Centre of item `j` of conveyor `b` in tiles, or None while it is underground.
+pub fn sm_item_at(w: World, b: u32, j: u64, al: f32) -> Option<(f32, f32)> {
+    let k = w.k[b].to_u32()
+    let dd = w.d[b].to_u32()
+    let a = w.pa[j]
+    let pred = (a & AUX_PRED).to_f32()
+    let p = w.pp[j].to_f32() + al * pred
+    let unit = SM_UNIT.to_f32()
+    let cx = w.bx[b].to_f32() + 0.5
+    let cy = w.by[b].to_f32() + 0.5
+    let fx = sm_dx(dd).to_f32()
+    let fy = sm_dy(dd).to_f32()
+    if k == K_TUNNEL {
+        let mid = SM_GAP.to_f32()
+        if w.shape[b] == 0 && p > mid { return .None }
+        if w.shape[b] == 1 && p < mid { return .None }
+    }
+    if sm_is_router(k) {
+        let r = (a >> 6).to_u32()
+        let mid = SM_GAP.to_f32()
+        if r == 0 || p <= mid { return .Some((cx + fx * (p / unit - 0.5), cy + fy * (p / unit - 0.5))) }
+        let o = sm_route_dir(dd, r)
+        let t = (p - mid) / unit
+        return .Some((cx + sm_dx(o).to_f32() * t, cy + sm_dy(o).to_f32() * t))
+    }
+    let u = p / unit
+    let sh = if k == K_BELT || k == K_EXPRESS { w.shape[b] } else { 0 }
+    if sh != 0 && u <= 1.0 {
+        let side = if sh == 1 { sm_left(dd) } else { sm_right(dd) }
+        let sx = sm_dx(side).to_f32()
+        let sy = sm_dy(side).to_f32()
+        let ang = u * SM_HALF_PI
+        let c = sm_cos(ang)
+        let s = sm_sin(ang)
+        let kx = cx + (sx + fx) * 0.5
+        let ky = cy + (sy + fy) * 0.5
+        return .Some((kx - 0.5 * (fx * c + sx * s), ky - 0.5 * (fy * c + sy * s)))
+    }
+    let px = cx + fx * (u - 0.5)
+    let py = cy + fy * (u - 0.5)
+    let lat = ((a & AUX_LAT) >> 2).to_f32()
+    if lat == 0.0 { return .Some((px, py)) }
+    let l = std.num.max(lat - al * std.num.min(lat, pred), 0.0) / unit
+    let side = if a & AUX_LAT_RIGHT != 0 { sm_right(dd) } else { sm_left(dd) }
+    .Some((px + sm_dx(side).to_f32() * l, py + sm_dy(side).to_f32() * l))
+}
+
+/// The map: deposit + 1 in bits 0..7 (0 = none), variant in bits 8..15. Variant bits 2..3 are the
+/// richness tier (0 at the centre .. 3 far out), bits 0..1 a free visual variation.
+pub fn World.map(w: World, mut out: [u32]) -> u32 {
+    let n = std.num.min(out.len(), SM_TILES)
+    for i in 0..n { out[i] = w.deposit[i].to_u32() | (w.variant[i].to_u32() << 8) }
+    n.to_u32()
+}
+
+/// Items on conveyors right now.
+pub fn World.moving(w: World) -> u64 {
+    let n: u64 = 0
+    for b in 0..w.k.len() {
+        if sm_is_conv(w.k[b].to_u32()) { n += w.ln[b].to_u64() }
+    }
+    n
+}
+
+// ── JSON ───────────────────────────────────────────────────────────────────
+
+priv fn sm_jkey(mut out: std.bytes.Bytes, key: str, v: u64) {
+    out.push_str(",\"")
+    out.push_str(key)
+    out.push_str("\":")
+    out.push_u64(v)
+}
+
+/// A fraction 0..1 with three decimals.
+priv fn sm_jfrac(mut out: std.bytes.Bytes, x: f32) {
+    let m = (std.num.clamp(x, 0.0, 1.0) * 1000.0).to_u64()
+    if m >= 1000 {
+        out.push_str("1")
+        return
+    }
+    out.push_str("0.")
+    out.push_byte(('0' + (m / 100)).to_u8())
+    out.push_byte(('0' + (m / 10 % 10)).to_u8())
+    out.push_byte(('0' + (m % 10)).to_u8())
+}
+
+/// Query 1: the building covering tile `arg = y * 256 + x`, or `null`.
+pub fn World.building_json(w: World, arg: i32, mut out: std.bytes.Bytes) {
+    if arg < 0 || arg >= 65536 {
+        out.push_str("null")
+        return
+    }
+    let b = w.tile[arg.to_u64()]
+    if b == NONE {
+        out.push_str("null")
+        return
+    }
+    let k = w.k[b].to_u32()
+    out.push_str("{\"id\":")
+    out.push_u64(w.id[b].to_u64())
+    sm_jkey(mut out, "kind", k.to_u64())
+    sm_jkey(mut out, "x", w.bx[b].to_u64())
+    sm_jkey(mut out, "y", w.by[b].to_u64())
+    sm_jkey(mut out, "dir", w.d[b].to_u64())
+    sm_jkey(mut out, "status", w.status[b].to_u64())
+    out.push_str(",\"progress\":")
+    sm_jfrac(mut out, sm_progress(w, b))
+    out.push_str(",\"recipe\":")
+    if sm_is_machine(k) && w.mw[b] != NONE {
+        out.push_str("{\"out\":")
+        out.push_u64(w.mw[b].to_u64())
+        sm_jkey(mut out, "a", w.mia[b].to_u64())
+        sm_jkey(mut out, "b", w.mib[b].to_u64())
+        out.push_str("}")
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"buffer\":[")
+    let first = true
+    if sm_is_conv(k) {
+        let base = w.lb[b].to_u64()
+        for i in 0..w.ln[b].to_u64() {
+            sm_jpair(mut out, first, w.pi[base + i], 1)
+            first = false
+        }
+    } else if sm_is_machine(k) {
+        if w.ma[b] != NONE {
+            sm_jpair(mut out, first, w.ma[b], w.man[b].to_u32())
+            first = false
+        }
+        if w.mb[b] != NONE { sm_jpair(mut out, first, w.mb[b], w.mbn[b].to_u32()) }
+    } else if k == K_DRIVE {
+        if w.man[b] > 0 {
+            sm_jpair(mut out, first, 2, w.man[b].to_u32())
+            first = false
+        }
+        if w.mbn[b] > 0 {
+            sm_jpair(mut out, first, w.coke, w.mbn[b].to_u32())
+            first = false
+        }
+        if w.mon[b] > 0 { sm_jpair(mut out, first, w.charcoal, w.mon[b].to_u32()) }
+    }
+    out.push_str("],\"out\":[")
+    if sm_is_machine(k) || k == K_EXTRACTOR {
+        if w.mon[b] > 0 { out.push_u64(w.mo0[b].to_u64()) }
+        if w.mon[b] > 1 {
+            out.push_str(",")
+            out.push_u64(w.mo1[b].to_u64())
+        }
+    }
+    out.push_str("]")
+    sm_jkey(mut out, "filter", (if k == K_SORTER { w.ma[b] } else { NONE }).to_u64())
+    out.push_str(",\"boosted\":")
+    out.push_str(if (sm_is_machine(k) || k == K_EXTRACTOR) && w.boosted(b) { "true" } else { "false" })
+    let fuel: u64 = if k == K_DRIVE { w.man[b].to_u64() + w.mbn[b].to_u64() + w.mon[b].to_u64() } else { 0 }
+    sm_jkey(mut out, "fuel", fuel)
+    out.push_str("}")
+}
+
+priv fn sm_jpair(mut out: std.bytes.Bytes, first: bool, item: u32, n: u32) {
+    if !first { out.push_str(",") }
+    out.push_str("{\"item\":")
+    out.push_u64(item.to_u64())
+    out.push_str(",\"n\":")
+    out.push_u64(n.to_u64())
+    out.push_str("}")
+}
+
+/// Every query: 1 here, 2 and 20 up from the economy, `null` for anything else.
+pub fn World.query(mut w: World, what: u32, arg: i32) -> u32 {
+    w.qbuf.clear()
+    if what == 1 {
+        let out = std.mem.replace(mut w.qbuf, std.bytes.Bytes.new())
+        w.building_json(arg, mut out)
+        w.qbuf = out
+    } else if what == 2 {
+        w.eco.kinds_json(w.cat, mut w.qbuf)
+    } else if what >= 20 {
+        w.eco.query(w.cat, what, arg, mut w.qbuf)
+    } else {
+        w.qbuf.push_str("null")
+    }
+    if w.qbuf.len() == 0 { w.qbuf.push_str("null") }
+    w.qbuf.len().to_u32()
+}
+
+/// HUD fields: the economy fills 0 and 2..11, the factory 1, 12 and 13.
+pub fn World.hud(w: World, mut out: [f64]) -> u32 {
+    let h: [f64; 14] = [0.0; 14]
+    w.eco.hud(mut h)
+    h[1] = w.tick.to_f64()
+    h[12] = w.count.to_f64()
+    h[13] = w.moving().to_f64()
+    let n = std.num.min(out.len(), 14)
+    for i in 0..n { out[i] = h[i] }
+    n.to_u32()
+}

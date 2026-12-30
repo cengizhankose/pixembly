@@ -1,5 +1,5 @@
 import { cookie, Limiter, same, seal, unseal } from './auth';
-import type { Kind, Store } from './store';
+import type { Kind, Seen, Store, TrackEvent } from './store';
 
 export interface Asset {
   body: Uint8Array<ArrayBuffer>;
@@ -24,6 +24,25 @@ const MAX_BODY = 32 * 1024;
 const MAX_TEXT = 4000;
 const EMAIL = /^[^\s@"(),:;<>[\\\]]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
 const KINDS: readonly string[] = ['bug', 'idea', 'hello'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_EVENTS = 50;
+const MAX_VALUE = 80;
+const MAX_N = 1_000_000;
+/** Milliseconds, as `ago` and `since`. */
+const clampDay = (ms: number) => Math.min(Math.max(ms, 0), DAY);
+/** As `Panel` in web/src/game/store.ts. */
+const PANELS: readonly unknown[] = ['patents', 'notebook', 'warehouse', 'contracts', 'exhibition', 'telegrams', 'online', 'settings', 'help', 'menu', 'confirmNew', 'feedback'];
+const NAMED = (v: unknown) => typeof v === 'string' && v.trim() !== '' && v.length <= MAX_VALUE;
+/** Which values each event name takes (docs/SITE.md, Play history). */
+const EVENTS: Record<string, (v: unknown) => boolean> = {
+  factory: (v) => v === 'new' || v === 'continue',
+  charter: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 99,
+  invention: NAMED,
+  patent: NAMED,
+  won: (v) => v === null,
+  jury_lost: (v) => v === null,
+  panel: (v) => PANELS.includes(v),
+};
 
 class Refusal extends Error {
   constructor(
@@ -40,8 +59,16 @@ export function normalEmail(value: unknown): string | null {
   return email.length <= 254 && !email.includes('..') && EMAIL.test(email) ? email : null;
 }
 
-/** Keeps the known fields only, so nobody can fill the inbox with odd data. */
-export function cleanContext(value: unknown, agent: string): Record<string, unknown> {
+/** "Chrome 159 · macOS": all the play history keeps of a user agent, which can name the device. */
+export function browserOf(agent: string): string {
+  const b = /(Edg|OPR|Firefox|FxiOS|CriOS|Chrome)\/(\d+)/.exec(agent) ?? /(Version)\/(\d+).*Safari/.exec(agent);
+  const os = /iPhone|iPad|Android|Windows|Mac OS X|Linux/.exec(agent)?.[0] ?? '?';
+  const name: Record<string, string> = { Edg: 'Edge', OPR: 'Opera', FxiOS: 'Firefox', CriOS: 'Chrome', Version: 'Safari' };
+  return `${b ? `${name[b[1]!] ?? b[1]} ${b[2]}` : '?'} · ${os === 'Mac OS X' ? 'macOS' : os}`;
+}
+
+/** Keeps the known fields only, so nobody can fill the inbox with odd data. `who`: what the server adds about the browser. */
+export function cleanContext(value: unknown, who: { agent: string } | { browser: string }): Record<string, unknown> {
   const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const number = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x) : null);
   return {
@@ -53,13 +80,29 @@ export function cleanContext(value: unknown, agent: string): Record<string, unkn
     viewport: typeof v.viewport === 'string' ? v.viewport.slice(0, 20) : null,
     touch: v.touch === true,
     build: typeof v.build === 'string' ? v.build.slice(0, 40) : null,
-    agent: agent.slice(0, 300),
+    ...who,
   };
+}
+
+/** The events of a /api/track body, or null when anything about them is off. */
+export function cleanEvents(value: unknown): TrackEvent[] | null {
+  if (!Array.isArray(value) || value.length > MAX_EVENTS) return null;
+  const events: TrackEvent[] = [];
+  for (const e of value) {
+    if (typeof e !== 'object' || e === null) return null;
+    const { n, name, value: v, ago } = e as Record<string, unknown>;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_N) return null;
+    if (typeof name !== 'string' || !Object.hasOwn(EVENTS, name) || !EVENTS[name]!(v)) return null;
+    if (typeof ago !== 'number' || !Number.isFinite(ago)) return null;
+    events.push({ n, name, value: v as TrackEvent['value'], ago: clampDay(ago) });
+  }
+  return events;
 }
 
 export function createApp(o: Options): (req: Request, address: string) => Promise<Response> {
   const joins = new Limiter(60, 3_600_000);
   const notes = new Limiter(10, 3_600_000);
+  const tracks = new Limiter(1000, 3_600_000);
   // The address can be faked by going around Cloudflare, so these two count everybody together.
   const allJoins = new Limiter(2000, 3_600_000);
   const logins = new Limiter(100, 900_000);
@@ -117,9 +160,37 @@ export function createApp(o: Options): (req: Request, address: string) => Promis
           const b = await body(req);
           const email = normalEmail(b.email);
           if (!email) throw new Refusal(400, 'That does not look like an email address. Check it once more.');
+          // A page opened before the choice existed sends none: the player stays unasked, or keeps an earlier answer.
+          const choice = typeof b.track === 'boolean' ? b.track : null;
           if (!joins.allow(address, now) || !allJoins.allow('all', now)) throw new Refusal(429, 'Too many tries from here. Wait an hour and try again.');
-          const id = await o.store.join(email, b.news === true);
-          return json(200, { email }, { 'set-cookie': playerCookie(id, email) });
+          // No also deletes the history kept so far, as /api/consent does.
+          const { id, track } = await o.store.join(email, b.news === true, choice);
+          return json(200, { email, track }, { 'set-cookie': playerCookie(id, email) });
+        }
+        case '/api/consent': {
+          const player = playerOf(req);
+          if (player === null) throw new Refusal(401, 'Enter your email first.');
+          const b = await body(req);
+          if (typeof b.track !== 'boolean') throw new Refusal(400, 'Choose yes or no.');
+          if (!(await o.store.consent(player.id, b.track))) throw new Refusal(401, 'Enter your email first.');
+          return new Response(null, { status: 204 });
+        }
+        case '/api/track': {
+          const player = playerOf(req);
+          if (player === null) throw new Refusal(401, 'Enter your email first.');
+          const b = await body(req);
+          const visit = typeof b.visit === 'string' && UUID.test(b.visit) ? b.visit.toLowerCase() : null;
+          const since = typeof b.since === 'number' && Number.isFinite(b.since) ? clampDay(b.since) : null;
+          const away = typeof b.away === 'number' && Number.isFinite(b.away) ? clampDay(b.away) : null;
+          const seconds = typeof b.seconds === 'number' && Number.isInteger(b.seconds) && b.seconds >= 0 ? Math.min(b.seconds, DAY / 1000) : null;
+          const events = cleanEvents(b.events);
+          if (visit === null || since === null || away === null || seconds === null || events === null) throw new Refusal(400, 'That did not look right.');
+          if (!tracks.allow(String(player.id), now)) throw new Refusal(429, 'Too many at once. Wait a little.');
+          const context = cleanContext(b.context, { browser: browserOf(req.headers.get('user-agent') ?? '') });
+          const kept = await o.store.track(player.id, visit, since, away, context, seconds, events);
+          if (kept === 'gone') throw new Refusal(401, 'Enter your email first.');
+          if (kept === 'refused') throw new Refusal(403, 'You did not agree to share how you play.');
+          return new Response(null, { status: 204 });
         }
         case '/api/leave':
           await body(req);
@@ -133,7 +204,7 @@ export function createApp(o: Options): (req: Request, address: string) => Promis
           if (text === '') throw new Refusal(400, 'Write a few words first.');
           if (text.length > MAX_TEXT) throw new Refusal(400, `Keep it under ${MAX_TEXT} characters.`);
           if (!notes.allow(String(player.id), now)) throw new Refusal(429, 'That is a lot of letters for one hour. Try again later.');
-          const kept = await o.store.feedback(player.id, b.kind as Kind, text, cleanContext(b.context, req.headers.get('user-agent') ?? ''));
+          const kept = await o.store.feedback(player.id, b.kind as Kind, text, cleanContext(b.context, { agent: (req.headers.get('user-agent') ?? '').slice(0, 300) }));
           if (!kept) throw new Refusal(401, 'Enter your email first.');
           return new Response(null, { status: 204 });
         }
@@ -163,17 +234,17 @@ export function createApp(o: Options): (req: Request, address: string) => Promis
     switch (path) {
       case '/api/session': {
         const player = playerOf(req);
-        if (player === null) return json(200, { email: null });
-        let email: string | null;
+        if (player === null) return json(200, { email: null, track: null });
+        let seen: Seen | null;
         try {
-          email = await o.store.seen(player.id);
+          seen = await o.store.seen(player.id);
         } catch {
           o.log?.('GET /api/session: storage down, trusting the cookie');
-          return json(200, { email: player.email });
+          return json(200, { email: player.email, track: null });
         }
-        return email === null
-          ? json(200, { email: null }, { 'set-cookie': setCookie('pixembly', '', '/', 0, 'Lax') })
-          : json(200, { email }, { 'set-cookie': playerCookie(player.id, email) });
+        return seen === null
+          ? json(200, { email: null, track: null }, { 'set-cookie': setCookie('pixembly', '', '/', 0, 'Lax') })
+          : json(200, seen, { 'set-cookie': playerCookie(player.id, seen.email) });
       }
       case '/pixembly.wasm':
         if (playerOf(req) === null) throw new Refusal(401, 'Enter your email to play.');

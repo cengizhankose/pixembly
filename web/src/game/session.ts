@@ -19,6 +19,7 @@ import { claimWorldFirst } from '../online/ledger';
 import type { OnlineHost } from '../online/types';
 import { Renderer } from '../render';
 import * as site from '../site/client';
+import { tracker } from '../site/track';
 import type { PathStep } from './belt';
 import { duration, short } from './format';
 import { Input } from './input';
@@ -103,8 +104,9 @@ export class Session implements OnlineHost {
   async checkPlayer(): Promise<void> {
     store.setState({ account: site.SITE ? 'checking' : 'off', accountError: null });
     try {
-      const { account, email } = await site.checkAccount();
-      store.setState({ account, email });
+      const { account, email, track } = await site.checkAccount();
+      store.setState({ account, email, track });
+      if (account === 'in' && track) tracker.start();
     } catch (e) {
       store.setState({ account: 'unreachable', accountError: site.readable(e) });
       return;
@@ -113,28 +115,50 @@ export class Session implements OnlineHost {
   }
 
   /** Public site: remembers the player, then loads the engine. Throws a `SiteError` worded for the gate. */
-  async join(address: string, news: boolean): Promise<void> {
-    store.setState({ email: await site.join(address, news) });
+  async join(address: string, news: boolean, track: boolean): Promise<void> {
+    const kept = await site.join(address, news, track);
+    store.setState({ email: kept.email, track: kept.track });
     await this.loadModule();
     // A refused engine clears the address again: the cookie did not stick.
     if (store.getState().email === null) {
       throw new site.SiteError('This browser did not keep the sign-in. Allow cookies for this site, then try again.', 401);
     }
     store.setState({ account: 'in' });
+    if (kept.track) tracker.start();
   }
 
-  /** Public site: saves, forgets the address in this browser and goes back to the gate. Throws a `SiteError`. */
+  /** Public site: saves, sends the play history still waiting, forgets the address in this browser and goes back to the gate. Throws a `SiteError`. */
   async leave(): Promise<void> {
     this.saveNow();
     await this.saving;
-    await site.leave();
+    await tracker.finish();
+    try {
+      await site.leave();
+    } catch (e) {
+      if (store.getState().track) tracker.start();
+      throw e;
+    }
     this.quitToTitle();
     this.signedOut();
   }
 
   /** The server no longer knows this browser: the gate shows on the title; a running factory plays on. */
   signedOut(): void {
-    store.setState({ account: 'out', email: null });
+    tracker.stop();
+    store.setState({ account: 'out', email: null, track: null });
+  }
+
+  /** Public site: the play history choice. A no stops the tracker before asking, so nothing more is sent. Throws a `SiteError`. */
+  async setConsent(track: boolean): Promise<void> {
+    if (!track) tracker.stop();
+    await site.setConsent(track);
+    store.setState({ track });
+    if (track) tracker.start();
+  }
+
+  /** Play history of the player's own factory; never while visiting. */
+  private track(name: site.TrackName, value: site.TrackValue = null): void {
+    if (!this.guest) tracker.record(name, value);
   }
 
   async loadModule(): Promise<void> {
@@ -246,12 +270,14 @@ export class Session implements OnlineHost {
     const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
     this.start(Core.create(this.module, seed), null, true);
     this.saveNow();
+    this.track('factory', 'new');
   }
 
   async continueGame(): Promise<void> {
     if (!this.module) return this.note('The game engine is still loading');
     if (this.own) {
       store.setState({ screen: 'game', panel: null });
+      this.track('factory', 'continue');
       return;
     }
     let records;
@@ -266,6 +292,7 @@ export class Session implements OnlineHost {
       try {
         const core = Core.load(this.module, rec.bytes);
         this.start(core, rec.meta, false);
+        this.track('factory', 'continue');
         if (i > 0) {
           this.telegram('story', 'Save restored', 'The newest save was damaged, so the one before it was opened. STOP.');
         }
@@ -365,16 +392,21 @@ export class Session implements OnlineHost {
     if (document.visibilityState === 'hidden') {
       this.hidden = true;
       this.saveNow();
+      tracker.visibility(false);
       this.audio.suspend();
     } else {
       this.hidden = false;
+      tracker.visibility(true);
       this.last = performance.now();
       this.acc = 0;
       this.audio.resume();
     }
   };
 
-  private onPageHide = (): void => this.saveNow();
+  private onPageHide = (): void => {
+    this.saveNow();
+    tracker.visibility(false);
+  };
 
   setSpeed(speed: 1 | 2 | 4): void {
     store.setState({ speed, paused: false });
@@ -476,6 +508,8 @@ export class Session implements OnlineHost {
             this.charterBonus,
           );
           this.charterBonus = this.own?.query(Query.charter).bonus ?? 0;
+          // `a` is the charter just fulfilled; the core already counts the next one.
+          this.track('charter', a);
           const s = store.getState();
           store.setState({
             fresh: [...s.fresh, ...unlocked.filter((k) => !s.fresh.includes(k))],
@@ -505,9 +539,11 @@ export class Session implements OnlineHost {
           this.sound('win');
           store.setState({ victory: true, panel: null });
           this.saveSoon = true;
+          this.track('won');
           break;
         case Ev.juryLost:
           this.sound('lose');
+          this.track('jury_lost');
           this.telegram(
             'story',
             'The jury has spoken',
@@ -557,6 +593,7 @@ export class Session implements OnlineHost {
     this.saveSoon = true;
     const info = this.item(item);
     if (!info || info.raw || info.scrap) return;
+    this.track('invention', info.name);
     const s = store.getState();
     if (s.inventions.some((c) => c.item === item)) return;
     const first = !this.hadInvention;
@@ -570,6 +607,8 @@ export class Session implements OnlineHost {
     const spot = this.spots.get(item);
     if (spot) this.renderer?.effect('patent', spot.x, spot.y);
     void claimWorldFirst(this, item);
+    const name = this.item(item)?.name;
+    if (name) this.track('patent', name);
     const s = store.getState();
     if (!s.inventions.some((c) => c.item === item)) return;
     store.setState({ inventions: s.inventions.map((c) => (c.item === item ? { ...c, stamped: true } : c)) });
@@ -885,6 +924,7 @@ export class Session implements OnlineHost {
 
   openPanel(panel: Panel | null): void {
     const s = store.getState();
+    if (panel && panel !== s.panel) this.track('panel', panel);
     store.setState({
       panel,
       unread: panel === 'telegrams' ? 0 : s.unread,

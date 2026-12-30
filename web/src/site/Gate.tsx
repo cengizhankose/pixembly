@@ -8,6 +8,7 @@ export function Gate({ onJoined }: { onJoined: () => void }) {
   const hasSave = useGame((s) => s.hasSave);
   const [email, setEmail] = useState('');
   const [news, setNews] = useState(false);
+  const [track, setTrack] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -32,7 +33,7 @@ export function Gate({ onJoined }: { onJoined: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await session.join(value, news);
+      await session.join(value, news, track);
     } catch (err) {
       return fail(readable(err));
     }
@@ -76,6 +77,14 @@ export function Gate({ onJoined }: { onJoined: () => void }) {
         <input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} />
         Email me when Pixembly gets something new
       </label>
+      <label className="check small">
+        <input type="checkbox" checked={track} aria-describedby="gate-track-why" onChange={(e) => setTrack(e.target.checked)} />
+        Share how I play, to help improve the game
+      </label>
+      <p id="gate-track-why" className="check-note muted small">
+        Optional. Visits, play time, charters, inventions, patents, panels opened, browser and screen size, kept with
+        your email for up to 180 days. Switching it off in Settings deletes it.
+      </p>
       <button type="submit" className="btn orange big" disabled={busy} aria-busy={busy}>
         {busy ? 'Opening the gates…' : 'Start playing'}
       </button>

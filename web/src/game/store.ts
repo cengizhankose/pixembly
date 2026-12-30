@@ -95,6 +95,8 @@ export interface GameState {
   account: Account;
   /** The signed-in address on the public site. */
   email: string | null;
+  /** The signed-in player's play history choice; null when never asked or storage is down. */
+  track: boolean | null;
   accountError: string | null;
 }
 
@@ -158,6 +160,7 @@ export const store = createStore<GameState>()(() => ({
   settings: loadSettings(),
   account: SITE ? 'checking' : 'off',
   email: null,
+  track: null,
   accountError: null,
 }));
 

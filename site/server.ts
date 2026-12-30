@@ -1,6 +1,6 @@
 import { SQL } from 'bun';
 import { createApp, type Asset } from './app';
-import { Store } from './store';
+import { KEEP_DAYS, Store } from './store';
 
 function need(name: string): string {
   const v = Bun.env[name];
@@ -25,18 +25,29 @@ export async function loadAssets(dist: string, own: string): Promise<Map<string,
 if (import.meta.main) {
   // The database sits behind a transaction pooler, where a prepared statement may meet another connection.
   const store = new Store(new SQL(need('DATABASE_URL'), { max: 5, idleTimeout: 60, connectionTimeout: 10, prepare: false }));
+  // Only the code: a database error can quote the row.
+  const code = (e: unknown) => (e as { code?: string }).code ?? 'error';
+  const cleanup = async () => {
+    try {
+      console.log(`deleted ${await store.cleanup()} visits older than ${KEEP_DAYS} days`);
+    } catch (e) {
+      console.error(`cleanup failed: ${code(e)}`);
+    }
+  };
   // Joined players can play without the database, so a slow one must not keep the site from starting.
   void (async () => {
     for (let wait = 1000; ; wait = Math.min(wait * 2, 60_000)) {
       try {
         await store.migrate();
         console.log('storage ready');
-        return;
+        break;
       } catch (e) {
-        console.error(`storage not ready: ${(e as { code?: string }).code ?? 'error'}`);
+        console.error(`storage not ready: ${code(e)}`);
         await Bun.sleep(wait);
       }
     }
+    await cleanup();
+    setInterval(cleanup, 86_400_000);
   })();
   const app = createApp({
     store,

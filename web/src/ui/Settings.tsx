@@ -51,6 +51,61 @@ function Account() {
   );
 }
 
+/** Public site only: the play history choice, saved as soon as it changes. */
+function Sharing() {
+  const track = useGame((s) => s.track);
+  /** The box as clicked while it saves; the stored choice again after. */
+  const [want, setWant] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const busy = want !== null;
+
+  const change = async (on: boolean) => {
+    if (busy) return;
+    setWant(on);
+    setError(null);
+    setSaved(false);
+    try {
+      await session.setConsent(on);
+      setSaved(true);
+    } catch (e) {
+      setError(`Not saved. ${readable(e)}`);
+    }
+    setWant(null);
+  };
+
+  return (
+    <fieldset className="sharing">
+      <legend>Sharing</legend>
+      <div className="check-row">
+        <label className="check">
+          <input type="checkbox" checked={want ?? track === true} aria-busy={busy} aria-describedby="sharing-why" onChange={(e) => void change(e.target.checked)} />
+          Share how I play
+        </label>
+        {busy && (
+          <span className="muted small" role="status">
+            Saving…
+          </span>
+        )}
+      </div>
+      <p id="sharing-why" className="muted small">
+        Keeps your visits, play time, charters, inventions, patents, panels opened, browser and screen size with your
+        email, for up to 180 days. Switching it off deletes what was kept.
+      </p>
+      {saved && (
+        <p className="muted small" role="status">
+          Saved.
+        </p>
+      )}
+      {error && (
+        <p className="error-text small" role="alert">
+          {error}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 export function Settings() {
   const s = useGame((st) => st.settings);
   const saveError = useGame((st) => st.saveError);
@@ -141,6 +196,7 @@ export function Settings() {
         <p className="muted small">Optional. Used for world-first patents, visits and trades. The game never needs it.</p>
       </fieldset>
 
+      {signedIn && <Sharing />}
       {signedIn && <Account />}
     </Dialog>
   );

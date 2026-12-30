@@ -2,7 +2,8 @@
 import { mkdirSync } from 'node:fs';
 import { Tab } from './cdp';
 
-const [url = 'http://127.0.0.1:47834/?test', out = '/tmp/pixembly-site', password = 'test'] = process.argv.slice(2);
+// `early` is the cookie of a player who joined before anyone was asked about play history.
+const [url = 'http://127.0.0.1:47834/?test', out = '/tmp/pixembly-site', password = 'test', early = ''] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const S = 'window.__pixembly.session';
 const G = 'window.__pixembly.store.getState()';
@@ -16,6 +17,8 @@ const button = async (t: Tab, label: RegExp) => {
   await t.eval(`(() => { document.querySelector('[data-hit]')?.removeAttribute('data-hit'); [...document.querySelectorAll('button')].find((b) => ${label}.test(b.innerText || b.getAttribute('aria-label')) && b.getBoundingClientRect().width && !b.disabled).setAttribute('data-hit', ''); })()`);
   await t.clickOn('[data-hit]');
 };
+const tracked = (t: Tab) => t.eval<number>(`performance.getEntriesByType('resource').filter((r) => r.name.endsWith('/api/track')).length`);
+const share = `[...document.querySelectorAll('label')].find((l) => /share how i play/i.test(l.innerText))`;
 const engine = (t: Tab) => t.eval<number>(`performance.getEntriesByType('resource').filter((r) => r.name.endsWith('.wasm')).length`);
 
 for (const [w, h, name, mobile] of [[1440, 900, 'desktop', false], [1024, 640, 'small', false], [390, 844, 'phone', true]] as const) {
@@ -31,6 +34,14 @@ for (const [w, h, name, mobile] of [[1440, 900, 'desktop', false], [1024, 640, '
   await Bun.sleep(400);
   check(`${name}: a bad address is refused in words`, await t.eval(`!!document.querySelector('[role=alert]')?.innerText || !document.querySelector('input[type=email]').checkValidity()`));
   await t.shot(`${out}/${name}-2-error.png`);
+  check(`${name}: Start playing needs no scrolling`, await t.eval(`[...document.querySelectorAll('button')].find((b) => /start playing/i.test(b.innerText)).getBoundingClientRect().bottom <= innerHeight`));
+  check(`${name}: nothing is ticked for the player`, (await t.eval(`document.querySelectorAll('input[type=checkbox]:checked').length`)) === 0);
+  const agrees = name === 'desktop';
+  if (agrees) {
+    await t.eval(`${share}.setAttribute('data-share', '')`);
+    await t.clickOn('[data-share] input');
+    check(`${name}: the box takes the tick`, await t.eval(`${share}.querySelector('input').checked`));
+  }
   await t.eval(`document.querySelector('input[type=email]').select()`);
   await t.send('Input.insertText', { text: `${name}@example.com` });
   await button(t, /start playing/i);
@@ -59,6 +70,9 @@ for (const [w, h, name, mobile] of [[1440, 900, 'desktop', false], [1024, 640, '
   await t.until(`!document.querySelector('textarea') || document.querySelector('textarea').value === ''`);
   await Bun.sleep(400);
   await t.shot(`${out}/${name}-6-thanks.png`);
+  await t.eval(`${S}.openPanel('notebook')`);
+  await Bun.sleep(500);
+  check(`${name}: play history is ${agrees ? 'sent' : 'not sent'}`, (await tracked(t)) > 0 === agrees, await tracked(t));
   await t.eval(`${S}.openPanel(null); ${S}.saveNow()`);
   await t.until(`${G}.lastSave`);
   await t.go(url);
@@ -67,6 +81,38 @@ for (const [w, h, name, mobile] of [[1440, 900, 'desktop', false], [1024, 640, '
   const wide = await t.eval<number>('document.documentElement.scrollWidth - innerWidth');
   check(`${name}: nothing scrolls sideways`, wide <= 0, wide);
   check(`${name}: no page errors`, t.problems.length === 0, t.problems);
+  await t.close();
+}
+
+if (early) {
+  const t = await Tab.open('about:blank', 390, 844, true, true);
+  await t.send('Network.setCookie', { name: 'pixembly', value: early, url: new URL('/', url).href, httpOnly: true });
+  await t.go(url);
+  await t.until(`document.querySelector('[data-new-factory]:not([disabled])')`);
+  await Bun.sleep(4500);
+  await t.shot(`${out}/early-1-ask.png`);
+  check('early player: asked, and nothing is sent before the answer', (await t.eval<boolean>(`/share how|how you play/i.test(document.body.innerText)`)) && (await tracked(t)) === 0);
+  await button(t, /^(yes|share|sure)/i);
+  await Bun.sleep(800);
+  await t.go(url);
+  await t.until(`document.querySelector('[data-new-factory]:not([disabled])')`);
+  await Bun.sleep(500);
+  check('early player: asked once only', !(await t.eval(`[...document.querySelectorAll('button')].some((b) => /^no/i.test(b.innerText))`)));
+  await t.eval(`${S}.openPanel('settings')`);
+  await t.until(share);
+  check('early player: Settings shows the yes', await t.eval(`${share}.querySelector('input').checked`));
+  await t.eval(`${share}.scrollIntoView({ block: 'center' })`);
+  await Bun.sleep(400);
+  await t.shot(`${out}/early-2-settings.png`);
+  await t.eval(`${share}.setAttribute('data-share', '')`);
+  await t.clickOn('[data-share] input');
+  await Bun.sleep(800);
+  check('early player: switched off', !(await t.eval(`${share}.querySelector('input').checked`)));
+  const before = await tracked(t);
+  await t.eval(`${S}.openPanel('help')`);
+  await Bun.sleep(800);
+  check('early player: silence after switching off', (await tracked(t)) === before);
+  check('early player: no page errors', t.problems.length === 0, t.problems);
   await t.close();
 }
 
@@ -80,6 +126,16 @@ if (password) {
   await o.until(`!document.getElementById('box').hidden && document.querySelectorAll('#list li').length >= 3`);
   check('the inbox shows the letters as plain text', await o.eval(`document.querySelector('#list .text').innerText.includes('<b>x</b>') && !document.querySelector('#list b')`));
   await o.shot(`${out}/inbox.png`);
+  await button(o, /^etkinlik/i);
+  await Bun.sleep(300);
+  const text = await o.eval<string>(`document.getElementById('box').innerText`);
+  check('activity: only the player who agreed', text.includes('desktop@example.com') && !/(small|phone|early)@example/.test(text));
+  await o.shot(`${out}/activity.png`);
+  await o.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await Bun.sleep(300);
+  const over = await o.eval<number>('document.documentElement.scrollWidth - innerWidth');
+  check('activity: fits a phone', over <= 0, over);
+  await o.shot(`${out}/activity-phone.png`);
   await o.close();
 }
 console.log(failures ? `${failures} FAILED` : 'all good');

@@ -2,7 +2,7 @@ import type { Hud } from '../core/core';
 import { TICKS_PER_SECOND } from '../core/ids';
 
 /**
- * The public site's half of docs/SITE.md: an email address before play, and feedback. Compiled in only with
+ * The public site's half of docs/SITE.md: an email address before play, feedback and play history. Compiled in only with
  * `VITE_PIXEMBLY_SITE=1`; every other build asks nothing of anyone.
  */
 export const SITE = import.meta.env.VITE_PIXEMBLY_SITE === '1';
@@ -21,6 +21,29 @@ export interface FeedbackContext {
   viewport: string;
   touch: boolean;
   build: string;
+}
+
+/** The play history `name`s of docs/SITE.md. */
+export type TrackName = 'factory' | 'charter' | 'invention' | 'patent' | 'won' | 'jury_lost' | 'panel';
+export type TrackValue = string | number | null;
+
+/**
+ * One `/api/track` request. `since`: milliseconds since the visit began; `away`: since the page was last in use. `n`: 0, 1, 2… within the visit, the same on
+ * a retry. `ago`: milliseconds between the event and the request.
+ */
+export interface TrackBody {
+  visit: string;
+  since: number;
+  away: number;
+  context: FeedbackContext;
+  seconds: number;
+  events: { n: number; name: TrackName; value: TrackValue; ago: number }[];
+}
+
+/** Who plays in this browser. `track`: the play history choice, null when never asked or storage is down. */
+export interface Player {
+  email: string | null;
+  track: boolean | null;
 }
 
 /** A refused or unanswered call, with text a player can read. `status` 0: no answer at all. */
@@ -46,7 +69,8 @@ const FALLBACK: Record<number, string> = {
 };
 const GARBLED = 'The office sent a garbled answer. Try again.';
 
-async function call(path: string, body?: unknown): Promise<Response> {
+/** `keepalive`: the request outlives the page, for the last send when it is hidden or closed. */
+async function call(path: string, body?: unknown, keepalive = false): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -55,6 +79,7 @@ async function call(path: string, body?: unknown): Promise<Response> {
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
       cache: 'no-store',
+      keepalive,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (e) {
@@ -76,26 +101,35 @@ async function call(path: string, body?: unknown): Promise<Response> {
   throw new SiteError(said ?? FALLBACK[res.status] ?? `The office answered with an error (${res.status}). Try again in a moment.`, res.status);
 }
 
-async function emailOf(res: Response): Promise<string | null> {
-  let v: { email?: unknown };
+async function playerOf(res: Response): Promise<Player> {
+  let v: { email?: unknown; track?: unknown };
   try {
-    v = (await res.json()) as { email?: unknown };
+    v = (await res.json()) as { email?: unknown; track?: unknown };
   } catch {
     throw new SiteError(GARBLED, res.status);
   }
-  return typeof v.email === 'string' && v.email ? v.email : null;
+  return { email: typeof v.email === 'string' && v.email ? v.email : null, track: typeof v.track === 'boolean' ? v.track : null };
 }
 
-/** The signed-in address, or null. */
-export async function getSession(): Promise<string | null> {
-  return emailOf(await call('/api/session'));
+/** The signed-in address (null when signed out) and the play history choice. */
+export async function getSession(): Promise<Player> {
+  return playerOf(await call('/api/session'));
 }
 
-/** Returns the address as the server keeps it (trimmed, lower case). */
-export async function join(email: string, news: boolean): Promise<string> {
-  const kept = await emailOf(await call('/api/join', { email, news }));
-  if (!kept) throw new SiteError(GARBLED, 200);
-  return kept;
+/** Returns the address as the server keeps it (trimmed, lower case), and the choice it kept. `track` false also deletes the play history kept so far. */
+export async function join(email: string, news: boolean, track: boolean): Promise<Player & { email: string }> {
+  const kept = await playerOf(await call('/api/join', { email, news, track }));
+  if (!kept.email) throw new SiteError(GARBLED, 200);
+  return { email: kept.email, track: kept.track };
+}
+
+/** Changes the play history choice; `false` also deletes what was kept. */
+export async function setConsent(track: boolean): Promise<void> {
+  await call('/api/consent', { track });
+}
+
+export async function sendTrack(body: TrackBody, keepalive: boolean): Promise<void> {
+  await call('/api/track', body, keepalive);
 }
 
 export async function leave(): Promise<void> {
@@ -107,10 +141,10 @@ export async function sendFeedback(kind: FeedbackKind, text: string, context: Fe
 }
 
 /** Who plays here, asked before the engine. Without the site build nobody is asked. */
-export async function checkAccount(): Promise<{ account: 'off' | 'in' | 'out'; email: string | null }> {
-  if (!SITE) return { account: 'off', email: null };
-  const email = await getSession();
-  return { account: email ? 'in' : 'out', email };
+export async function checkAccount(): Promise<Player & { account: 'off' | 'in' | 'out' }> {
+  if (!SITE) return { account: 'off', email: null, track: null };
+  const { email, track } = await getSession();
+  return { account: email ? 'in' : 'out', email, track: email ? track : null };
 }
 
 /** Facts sent along with feedback; the factory's numbers only while it is the player's own. */

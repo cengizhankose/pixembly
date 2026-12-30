@@ -3,6 +3,7 @@ import { mountTitle } from '../render';
 import { session } from '../game/session';
 import { useGame } from '../game/store';
 import { DEFAULT_SERVER } from '../online/client';
+import { Ask } from '../site/Ask';
 import { FeedbackButton } from '../site/Feedback';
 import { Gate } from '../site/Gate';
 
@@ -101,6 +102,7 @@ export function Title() {
           </>
         )}
       </div>
+      {account === 'in' && <Ask />}
       <p className="title-foot muted">Press F1 in the factory for every control.</p>
     </main>
   );

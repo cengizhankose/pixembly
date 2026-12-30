@@ -51,6 +51,10 @@ for (const [w, h, name, mobile] of [[1440, 900, 'desktop', false], [1024, 640, '
   await t.clickOn('[data-new-factory]');
   await t.until(`${G}.screen === 'game' && ${G}.hud?.tick > 10`);
   await Bun.sleep(600);
+  const count = await t.eval<string>(`document.querySelector('.online-stat')?.textContent ?? ''`);
+  // Each size is another player, and they follow each other within the 100 seconds.
+  check(`${name}: the top bar counts who is online`, parseInt(count) >= { desktop: 1, small: 2, phone: 3 }[name], count);
+  check(`${name}: the top bar still fits`, await t.eval(`[...document.querySelectorAll('.topbar > *, .topbar button')].every((e) => { const r = e.getBoundingClientRect(); return r.right <= innerWidth && r.left >= 0; }) && document.querySelector('.topbar').getBoundingClientRect().bottom <= document.querySelector('.left-col').getBoundingClientRect().top`));
   await t.shot(`${out}/${name}-4-game.png`);
   await button(t, /feedback/i);
   await t.until(`document.querySelector('textarea')`);

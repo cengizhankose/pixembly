@@ -4,6 +4,7 @@ import { session } from '../game/session';
 import { CHARTER_TITLES } from '../game/slots';
 import { useGame, type Panel } from '../game/store';
 import { DEFAULT_SERVER } from '../online/client';
+import { OnlineCount } from '../site/OnlineCount';
 import { Bar, Glyph, Money, type GlyphName } from './common';
 
 const LETTERS: [string, 'blue' | 'orange' | 'metal'][] = [
@@ -57,6 +58,7 @@ export function TopBar() {
   const hallOpen = useGame((s) => s.kinds.some((k) => k.kind === Kind.hall && k.unlocked));
   const visiting = useGame((s) => s.visiting);
   const online = useGame((s) => (s.settings.server || DEFAULT_SERVER) !== '');
+  const signedIn = useGame((s) => s.account === 'in');
   if (!hud) return null;
   const endless = hud.charter > 8;
 
@@ -109,6 +111,8 @@ export function TopBar() {
           </button>
         ))}
       </div>
+
+      {signedIn && <OnlineCount />}
 
       <nav className="nav" aria-label="Panels">
         <NavButton panel="warehouse" glyph="crate" label="Warehouse" />

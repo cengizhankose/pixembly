@@ -132,6 +132,12 @@ export async function sendTrack(body: TrackBody, keepalive: boolean): Promise<vo
   await call('/api/track', body, keepalive);
 }
 
+/** How many players have the game open now. Asking is what counts this one. */
+export async function getOnline(): Promise<number | null> {
+  const v = (await (await call('/api/online')).json()) as { online?: unknown };
+  return typeof v.online === 'number' ? v.online : null;
+}
+
 export async function leave(): Promise<void> {
   await call('/api/leave', {});
 }

@@ -22,6 +22,8 @@ const INBOX_DAYS = 30;
 const DAY = 86_400_000;
 const MAX_BODY = 32 * 1024;
 const MAX_TEXT = 4000;
+/** The game asks for the count every 45 seconds, so one lost request does not drop a player. */
+const ONLINE_MS = 100_000;
 const EMAIL = /^[^\s@"(),:;<>[\\\]]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
 const KINDS: readonly string[] = ['bug', 'idea', 'hello'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -106,6 +108,17 @@ export function createApp(o: Options): (req: Request, address: string) => Promis
   // The address can be faked by going around Cloudflare, so these two count everybody together.
   const allJoins = new Limiter(2000, 3_600_000);
   const logins = new Limiter(100, 900_000);
+  // Player -> when their game last asked, oldest first. In memory only: who is online is never written down.
+  const online = new Map<number, number>();
+  const forgetQuiet = () => {
+    const now = Date.now();
+    for (const [id, asked] of online) {
+      if (now - asked <= ONLINE_MS) break;
+      online.delete(id);
+    }
+  };
+  // Also when nobody asks any more: the privacy notice promises it.
+  setInterval(forgetQuiet, ONLINE_MS).unref();
 
   const json = (status: number, value: unknown, headers: Record<string, string> = {}) =>
     Response.json(value, { status, headers: { 'cache-control': 'no-store', ...headers } });
@@ -194,6 +207,7 @@ export function createApp(o: Options): (req: Request, address: string) => Promis
         }
         case '/api/leave':
           await body(req);
+          online.delete(playerOf(req)?.id ?? 0);
           return new Response(null, { status: 204, headers: { 'set-cookie': setCookie('pixembly', '', '/', 0, 'Lax') } });
         case '/api/feedback': {
           const player = playerOf(req);
@@ -245,6 +259,14 @@ export function createApp(o: Options): (req: Request, address: string) => Promis
         return seen === null
           ? json(200, { email: null, track: null }, { 'set-cookie': setCookie('pixembly', '', '/', 0, 'Lax') })
           : json(200, seen, { 'set-cookie': playerCookie(player.id, seen.email) });
+      }
+      case '/api/online': {
+        const player = playerOf(req);
+        if (player === null) throw new Refusal(401, 'Enter your email first.');
+        online.delete(player.id);
+        online.set(player.id, now);
+        forgetQuiet();
+        return json(200, { online: online.size });
       }
       case '/pixembly.wasm':
         if (playerOf(req) === null) throw new Refusal(401, 'Enter your email to play.');

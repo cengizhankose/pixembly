@@ -1,5 +1,5 @@
 import { SQL } from 'bun';
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { cleanContext, createApp, normalEmail, type Asset } from '../app';
 import { seal, unseal } from '../auth';
 import { Store } from '../store';
@@ -41,6 +41,42 @@ beforeEach(async () => {
   await sql`truncate players, feedback, visits, events restart identity`;
   app = make();
   jar = '';
+});
+
+describe('the online count', () => {
+  const online = async () => (await (await call('/api/online')).json()).online;
+
+  test('counts each player once, and only players', async () => {
+    expect((await call('/api/online')).status).toBe(401);
+    await call('/api/join', { email: 'a@b.co', news: false, track: false });
+    expect(await online()).toBe(1);
+    expect(await online()).toBe(1);
+    await call('/api/join', { email: 'b@b.co', news: false, track: false });
+    expect(await online()).toBe(2);
+  });
+
+  test('a player drops out by leaving, or by going quiet', async () => {
+    try {
+      const start = Date.now();
+      await call('/api/join', { email: 'a@b.co', news: false, track: false });
+      const a = jar;
+      await online();
+      await call('/api/join', { email: 'b@b.co', news: false, track: false });
+      const b = jar;
+      expect(await online()).toBe(2);
+      await call('/api/leave', {});
+      jar = a;
+      expect(await online()).toBe(1);
+      jar = b;
+      expect(await online()).toBe(2);
+      setSystemTime(start + 90_000);
+      expect(await online()).toBe(2);
+      setSystemTime(start + 150_000);
+      expect(await online()).toBe(1);
+    } finally {
+      setSystemTime();
+    }
+  });
 });
 
 describe('the gate', () => {

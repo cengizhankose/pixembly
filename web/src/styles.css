@@ -712,7 +712,8 @@ legend {
   flex-direction: column;
   align-items: stretch;
   gap: 3px;
-  flex: 0 1 190px;
+  /* Gives way long before the money does. */
+  flex: 0 100 190px;
   min-width: 72px;
   text-align: left;
 }
@@ -722,6 +723,22 @@ legend {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.online-stat::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  background: var(--green);
+  box-shadow: 2px 2px 0 var(--outline);
+}
+/* Keeps its word at every width: a bare number says nothing, and the public site has no Visit button beside it. */
+.topbar .online-stat .stat-label {
+  display: inline;
+}
+@media (min-width: 761px) and (max-width: 860px) {
+  .topbar .online-stat .stat-label {
+    display: none;
+  }
 }
 .topbar .visit-stat {
   flex: 0 1 auto;
@@ -2245,7 +2262,7 @@ kbd {
 @media (max-width: 760px) {
   :root {
     --edge: 6px;
-    --top-h: 120px;
+    --top-h: 142px;
   }
   .topbar {
     flex-wrap: wrap;
@@ -2261,6 +2278,10 @@ kbd {
   .charter-stat {
     flex: 1;
     width: auto;
+  }
+  .online-stat {
+    margin-left: auto;
+    padding-right: 6px;
   }
   .nav {
     margin-left: 0;

@@ -66,7 +66,12 @@ export interface GameState {
   hud: Hud | null;
   kinds: KindInfo[];
   tool: Kind | null;
+  /** The tool direction R sets. Placement may follow the flow instead, and never writes that back here. */
   dir: Dir;
+  /** The player turned (R) or picked (Q) the tool since choosing it: placement keeps `dir` and stops following the flow. */
+  manual: boolean;
+  /** The way the preview under the cursor faces, when it shows one; the tool hint names it. */
+  facing: Dir | null;
   /** Unlocked kinds not yet chosen as a tool; saved with the meta. */
   fresh: Kind[];
   slotMemory: Kind[];
@@ -136,6 +141,8 @@ export const store = createStore<GameState>()(() => ({
   kinds: [],
   tool: null,
   dir: 1,
+  manual: false,
+  facing: null,
   fresh: [],
   slotMemory: SLOTS.map((k) => k[0]!),
   hover: null,

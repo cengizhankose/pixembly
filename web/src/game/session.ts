@@ -20,14 +20,14 @@ import type { OnlineHost } from '../online/types';
 import { Renderer } from '../render';
 import * as site from '../site/client';
 import { tracker } from '../site/track';
-import type { PathStep } from './belt';
+import { layPath, pieceAt, placeDir, planPath, type Lookup, type PathPlan } from './flow';
 import { duration, short } from './format';
 import { Input } from './input';
 import { readSaves, writeSave, hasSave, type SaveMeta, type Telegram } from './saves';
 import { CHARTER_TITLES, KIND_NAME, UNLOCKED_BY, isPath, rotate, slotOf, pressSlot, unlockLabel, whereIs } from './slots';
 import { DRAWERS, persistSettings, store, type Panel, type Settings } from './store';
 import { Tutorial, tutorialText } from './tutorial';
-import { UndoStack, type UndoAction } from './undo';
+import { applyUndo, UndoStack, type Command, type UndoAction } from './undo';
 
 const STEP_MS = 1000 / TICKS_PER_SECOND;
 const MAX_CATCHUP = 8;
@@ -726,6 +726,22 @@ export class Session implements OnlineHost {
     return this.own !== null && !this.guest && this.own.check(kind, x, y, dir) >= 0;
   }
 
+  /** The player's own buildings, for placement; nothing while visiting. */
+  private readonly at: Lookup = (x, y) => (this.own && !this.guest ? pieceAt(this.own, x, y) : null);
+  private readonly quietCommand: Command = (op, a, b, c, d) => this.command(op, a, b, c, d, true);
+
+  /** Direction a building of `kind` takes at `x, y`: along the flow it continues, unless the tool was turned by hand. */
+  placeDir(kind: Kind, x: number, y: number): Dir {
+    const s = store.getState();
+    return placeDir(kind, { x, y }, this.at, s.dir, s.manual);
+  }
+
+  /** What a path tool lays along `trail` (one tile for a click), extractor turn included. */
+  planPath(kind: Kind, trail: readonly Tile[]): PathPlan {
+    const s = store.getState();
+    return planPath(kind, trail, this.at, s.dir, s.manual);
+  }
+
   buildingAt(x: number, y: number): BuildingInfo | null {
     const core = this.active;
     if (!core || x < 0 || y < 0 || x >= MAP_W || y >= MAP_W) return null;
@@ -745,38 +761,16 @@ export class Session implements OnlineHost {
     return true;
   }
 
-  /** Lays a dragged path. Existing belts of the same kind are turned, other buildings are left alone. */
-  placePath(kind: Kind, steps: readonly PathStep[]): void {
-    const group: UndoAction[] = [];
-    let lastError = 0;
-    let touched = 0;
-    for (const s of steps) {
-      const there = this.buildingAt(s.x, s.y);
-      if (there) {
-        if (there.kind === kind && there.dir !== s.dir && this.command(Op.rotate, s.x, s.y, s.dir, 0, true) >= 0) {
-          group.push({ t: 'rotate', x: s.x, y: s.y, from: there.dir, to: s.dir });
-          touched++;
-        }
-        continue;
-      }
-      const r = this.command(Op.place, kind, s.x, s.y, s.dir, true);
-      if (r >= 0) {
-        group.push({ t: 'place', kind, x: s.x, y: s.y, dir: s.dir });
-        touched++;
-      } else if (r === -4) {
-        lastError = r;
-        break;
-      } else {
-        lastError = r;
-      }
-    }
+  /** Lays a planned path as one undo group, the extractor's turn included. */
+  placePath(kind: Kind, plan: PathPlan): void {
+    const { group, touched, error } = layPath(kind, plan, this.at, this.quietCommand);
     this.pushUndo(group);
-    if (lastError === -4 && touched > 0) {
+    if (error === -4 && touched > 0) {
       const cost = store.getState().kinds.find((k) => k.kind === kind)?.cost ?? 0;
-      this.note(`Laid ${touched} of ${steps.length}: each ${KIND_NAME[kind]} costs ${short(cost)}, you have ${short(this.own?.hud().money ?? 0)}.`);
+      this.note(`Laid ${touched} of ${plan.steps.length}: each ${KIND_NAME[kind]} costs ${short(cost)}, you have ${short(this.own?.hud().money ?? 0)}.`);
       this.sound('error');
-    } else if (touched === 0 && lastError < 0) {
-      this.fail(lastError, Op.place, kind);
+    } else if (touched === 0 && error < 0) {
+      this.fail(error, Op.place, kind);
     }
   }
 
@@ -809,17 +803,7 @@ export class Session implements OnlineHost {
     if (this.guest) return;
     const actions = this.undoStack.pop();
     if (!actions) return this.note('Nothing to undo', 'info');
-    for (const a of actions) {
-      if (a.t === 'place') {
-        if (this.command(Op.place, a.kind, a.x, a.y, a.dir) >= 0 && a.filter !== undefined && a.filter >= 0 && a.filter !== NONE) {
-          this.command(Op.configure, a.x, a.y, a.filter, 0, true);
-        }
-      } else if (a.t === 'remove') {
-        this.command(Op.remove, a.x, a.y);
-      } else {
-        this.command(Op.rotate, a.x, a.y, a.to);
-      }
-    }
+    applyUndo(actions, (op, a, b, c, d, quiet) => this.command(op, a, b, c, d, quiet));
     store.setState({ canUndo: this.undoStack.size > 0 });
   }
 
@@ -877,12 +861,14 @@ export class Session implements OnlineHost {
     this.setTool(kind);
   }
 
-  setTool(tool: Kind | null): void {
+  /** `dir`: the tool faces that way by the player's choice (pick), so it stops following the flow. */
+  setTool(tool: Kind | null, dir?: Dir): void {
     const s = store.getState();
     const memory = s.slotMemory.slice();
     if (tool !== null) memory[slotOf(tool)] = tool;
     store.setState({
       tool,
+      ...(dir !== undefined ? { dir, manual: true } : tool !== s.tool ? { manual: false } : {}),
       slotMemory: memory,
       selected: tool === null ? s.selected : null,
       ...(tool !== null && s.fresh.includes(tool) ? { fresh: s.fresh.filter((k) => k !== tool) } : {}),
@@ -894,7 +880,9 @@ export class Session implements OnlineHost {
   rotateTool(back: boolean): void {
     const s = store.getState();
     if (s.tool !== null) {
-      store.setState({ dir: rotate(s.dir, back) });
+      // Turns from the way the preview faces now; from here on the tool keeps the player's direction.
+      const shown = s.manual || !s.hover ? s.dir : this.toolDir(s.tool, s.hover);
+      store.setState({ dir: rotate(shown, back), manual: true });
       this.input?.refresh();
       return this.sound('rotate');
     }
@@ -908,8 +896,12 @@ export class Session implements OnlineHost {
     const b = h ? this.buildingAt(h.x, h.y) : null;
     if (!b) return this.note('Point at a building to pick it', 'info');
     if (!this.unlocked(b.kind)) return this.note(`${KIND_NAME[b.kind]} unlocks with ${unlockLabel(b.kind)}`);
-    store.setState({ dir: b.dir });
-    this.setTool(b.kind);
+    this.setTool(b.kind, b.dir);
+  }
+
+  /** The way `kind` would face if placed at `t` now (1x1 kinds; a big building uses the tool direction). */
+  private toolDir(kind: Kind, t: Tile): Dir {
+    return isPath(kind) ? (this.planPath(kind, [t]).steps[0]?.dir ?? store.getState().dir) : this.placeDir(kind, t.x, t.y);
   }
 
   /** Esc: the newest thing on screen goes first; with nothing left it opens the menu. */

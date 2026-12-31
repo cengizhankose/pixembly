@@ -1,14 +1,19 @@
 import { stepsTo } from '../src/game/recipes';
 import { describe, expect, test } from 'bun:test';
-import type { GameEvent } from '../src/core/core';
-import { Ev, Kind } from '../src/core/ids';
+import { Core, type GameEvent } from '../src/core/core';
+import { DX, DY, Ev, Kind, MAP_W, Op, type Dir } from '../src/core/ids';
 import { beltPath, dragPath, extendTrail, type Tile } from '../src/game/belt';
+import { layPath, pieceAt, placeDir, planPath, type Lookup, type PathPlan } from '../src/game/flow';
 import { duration, perMinute, short } from '../src/game/format';
 import { pressSlot, SLOTS } from '../src/game/slots';
 import { Tutorial, TUTORIAL } from '../src/game/tutorial';
-import { UndoStack } from '../src/game/undo';
+import { applyUndo, UndoStack, type Command } from '../src/game/undo';
 
 const ev = (type: number, a = 0, b = 0, c = 0): GameEvent => [type, a, b, c, 0, 0];
+
+/** The real module, built by tools/build.sh (PIXEMBLY_WASM overrides the path). */
+const wasmPath = process.env.PIXEMBLY_WASM ?? new URL('../public/pixembly.wasm', import.meta.url).pathname;
+const module = await WebAssembly.compile(await Bun.file(wasmPath).arrayBuffer());
 
 describe('belt path from a drag', () => {
   test('straight line points every belt the same way', () => {
@@ -266,5 +271,185 @@ describe('the way to a goal', () => {
   });
   test('shows the goal itself even when it was made before', () => {
     expect(stepsTo(1, (i) => items[i] ?? null)).toEqual([1]);
+  });
+});
+
+describe('placement follows the flow', () => {
+  type Spot = [x: number, y: number, kind: Kind, dir: Dir, shape?: number];
+  const world = (spots: Spot[]): Lookup => {
+    const m = new Map(spots.map(([x, y, kind, dir, shape = 0]) => [`${x},${y}`, { kind, dir, shape }]));
+    return (x, y) => m.get(`${x},${y}`) ?? null;
+  };
+  const DIRS: Dir[] = [0, 1, 2, 3];
+  const at0 = { x: 5, y: 5 };
+  const dirs = (p: PathPlan) => p.steps.map((s) => [s.x, s.y, s.dir]);
+
+  test('a lone belt and a machine continue a line running any of the four ways', () => {
+    for (const d of DIRS) {
+      const at = world([[at0.x - DX[d], at0.y - DY[d], Kind.belt, d]]);
+      const other = ((d + 1) % 4) as Dir;
+      expect(placeDir(Kind.furnace, at0, at, other, false)).toBe(d);
+      expect(planPath(Kind.belt, [at0], at, other, false)).toEqual({ steps: [{ ...at0, dir: d }], turn: null });
+    }
+  });
+
+  test('machines, splitter sides and tunnel exits feed; tunnel entrances and depots do not', () => {
+    expect(placeDir(Kind.belt, at0, world([[4, 5, Kind.press, 1]]), 0, false)).toBe(1);
+    // A splitter facing north west of the tile puts items out of its right side, eastward.
+    expect(placeDir(Kind.belt, at0, world([[4, 5, Kind.splitter, 0]]), 0, false)).toBe(1);
+    expect(placeDir(Kind.belt, at0, world([[4, 5, Kind.tunnel, 1, 1]]), 0, false)).toBe(1);
+    expect(placeDir(Kind.belt, at0, world([[4, 5, Kind.tunnel, 1, 0]]), 0, false)).toBe(0);
+    expect(placeDir(Kind.belt, at0, world([[4, 5, Kind.depot, 1]]), 0, false)).toBe(0);
+    // A belt beside the tile that runs past it feeds nothing here.
+    expect(placeDir(Kind.furnace, at0, world([[4, 5, Kind.belt, 0]]), 2, false)).toBe(2);
+  });
+
+  test('turning the tool by hand wins over the flow', () => {
+    const at = world([[4, 5, Kind.belt, 1], [5, 6, Kind.extractor, 1]]);
+    expect(placeDir(Kind.furnace, at0, at, 2, true)).toBe(2);
+    expect(planPath(Kind.belt, [at0], at, 2, true)).toEqual({ steps: [{ ...at0, dir: 2 }], turn: null });
+  });
+
+  test('with two feeding neighbours the tool direction picks, else the first from the north', () => {
+    const at = world([[4, 5, Kind.belt, 1], [5, 4, Kind.belt, 2]]);
+    expect(placeDir(Kind.belt, at0, at, 1, false)).toBe(1);
+    expect(placeDir(Kind.belt, at0, at, 2, false)).toBe(2);
+    expect(placeDir(Kind.belt, at0, at, 3, false)).toBe(2);
+  });
+
+  test('kinds without an input keep the tool direction', () => {
+    const at = world([[4, 5, Kind.belt, 1]]);
+    expect(placeDir(Kind.extractor, at0, at, 0, false)).toBe(0);
+    expect(placeDir(Kind.depot, at0, at, 0, false)).toBe(0);
+  });
+
+  test('a drag toward an extractor from its west side is laid backwards, out of it, and turns it', () => {
+    const at = world([[5, 5, Kind.extractor, 1]]);
+    const plan = planPath(Kind.belt, extendTrail([{ x: 1, y: 5 }], { x: 4, y: 5 }), at, 1, false);
+    expect(dirs(plan)).toEqual([
+      [4, 5, 3],
+      [3, 5, 3],
+      [2, 5, 3],
+      [1, 5, 3],
+    ]);
+    expect(plan.turn).toEqual({ x: 5, y: 5, from: 1, to: 3 });
+    // Ending on the extractor itself lays nothing there.
+    expect(dirs(planPath(Kind.belt, extendTrail([{ x: 1, y: 5 }], { x: 5, y: 5 }), at, 1, false))[0]).toEqual([4, 5, 3]);
+  });
+
+  test('a drag away from an extractor keeps its way, from beside it or from on it', () => {
+    const at = world([[5, 5, Kind.extractor, 1]]);
+    const beside = planPath(Kind.belt, extendTrail([{ x: 5, y: 6 }], { x: 5, y: 9 }), at, 1, false);
+    expect(beside.steps.map((s) => s.dir)).toEqual([2, 2, 2, 2]);
+    expect(beside.steps[0]).toEqual({ x: 5, y: 6, dir: 2 });
+    expect(beside.turn).toEqual({ x: 5, y: 5, from: 1, to: 2 });
+    const on = planPath(Kind.belt, extendTrail([{ x: 5, y: 5 }], { x: 5, y: 8 }), at, 1, false);
+    expect(dirs(on)).toEqual([
+      [5, 6, 2],
+      [5, 7, 2],
+      [5, 8, 2],
+    ]);
+    expect(on.turn).toEqual({ x: 5, y: 5, from: 1, to: 2 });
+    // Already facing the line: nothing to turn.
+    expect(planPath(Kind.belt, extendTrail([{ x: 6, y: 5 }], { x: 9, y: 5 }), at, 1, false).turn).toBeNull();
+  });
+
+  test('a drag between two extractors flows out of the one it starts at', () => {
+    const at = world([[0, 5, Kind.extractor, 0], [6, 5, Kind.extractor, 0]]);
+    const plan = planPath(Kind.belt, extendTrail([{ x: 1, y: 5 }], { x: 5, y: 5 }), at, 0, false);
+    expect(plan.steps.map((s) => [s.x, s.dir])).toEqual([
+      [1, 1],
+      [2, 1],
+      [3, 1],
+      [4, 1],
+      [5, 1],
+    ]);
+    expect(plan.turn).toEqual({ x: 0, y: 5, from: 0, to: 1 });
+  });
+
+  test('a lone belt beside an extractor points away from it', () => {
+    const plan = planPath(Kind.belt, [{ x: 5, y: 4 }], world([[5, 5, Kind.extractor, 1]]), 1, false);
+    expect(plan).toEqual({ steps: [{ x: 5, y: 4, dir: 0 }], turn: { x: 5, y: 5, from: 1, to: 0 } });
+  });
+
+  test('an extractor that already feeds something is never turned', () => {
+    const lone = (out: Spot) => planPath(Kind.belt, [{ x: 5, y: 4 }], world([[5, 5, Kind.extractor, 1], out]), 1, false);
+    expect(lone([6, 5, Kind.belt, 1])).toEqual({ steps: [{ x: 5, y: 4, dir: 0 }], turn: null });
+    expect(lone([6, 5, Kind.furnace, 2]).turn).toBeNull();
+    expect(lone([6, 5, Kind.depot, 0]).turn).toBeNull();
+    // A belt that runs back into the extractor, a machine whose output faces it or another extractor takes nothing.
+    expect(lone([6, 5, Kind.belt, 3]).turn).toEqual({ x: 5, y: 5, from: 1, to: 0 });
+    expect(lone([6, 5, Kind.furnace, 3]).turn).not.toBeNull();
+    expect(lone([6, 5, Kind.extractor, 1]).turn).not.toBeNull();
+    // Nor when something other than a belt stands where the belt would go.
+    expect(planPath(Kind.belt, [{ x: 5, y: 4 }], world([[5, 5, Kind.extractor, 1], [5, 4, Kind.depot, 0]]), 1, false).turn).toBeNull();
+  });
+
+  test('ordinary drags away from extractors are laid as before', () => {
+    const at = world([[20, 20, Kind.extractor, 1]]);
+    for (const [a, b] of [
+      [{ x: 2, y: 5 }, { x: 6, y: 5 }],
+      [{ x: 0, y: 0 }, { x: 3, y: 2 }],
+      [{ x: 9, y: 9 }, { x: 4, y: 1 }],
+    ] as const) {
+      const trail = extendTrail([a], b);
+      expect(planPath(Kind.belt, trail, at, 0, false)).toEqual({ steps: beltPath(trail, 0), turn: null });
+    }
+    expect(planPath(Kind.belt, [{ x: 2, y: 2 }], at, 3, false)).toEqual({ steps: [{ x: 2, y: 2, dir: 3 }], turn: null });
+  });
+});
+
+describe('placement on the real core', () => {
+  /** A fresh factory, money for building, and the iron-ore tile nearest the centre. */
+  function factory() {
+    const core = Core.create(module, 1234);
+    core.command(Op.grant, 100_000);
+    const map = core.map();
+    let best: { x: number; y: number; d: number } | null = null;
+    for (let y = 100; y < 156; y++) {
+      for (let x = 100; x < 156; x++) {
+        if ((map[y * MAP_W + x]! & 0xff) !== 1) continue;
+        const d = (x - 128) ** 2 + (y - 128) ** 2;
+        if (!best || d < best.d) best = { x, y, d };
+      }
+    }
+    if (!best) throw new Error('no iron ore near the centre');
+    const at: Lookup = (x, y) => pieceAt(core, x, y);
+    const command: Command = (op, a, b, c, d) => core.command(op, a, b, c, d);
+    return { core, at, command, x: best.x, y: best.y };
+  }
+
+  test('a belt dragged toward an east-facing extractor from the west runs out of it; one undo puts both back', () => {
+    const { core, at, command, x, y } = factory();
+    expect(core.command(Op.place, Kind.extractor, x, y, 1)).toBeGreaterThan(0);
+    const plan = planPath(Kind.belt, extendTrail([{ x: x - 4, y }], { x: x - 1, y }), at, 1, false);
+    const laid = layPath(Kind.belt, plan, at, command);
+    expect(laid.touched).toBe(4);
+    for (let i = 1; i <= 4; i++) expect(core.buildingAt(x - i, y)?.dir).toBe(3);
+    expect(core.buildingAt(x, y)?.dir).toBe(3);
+
+    const undo = new UndoStack();
+    undo.push(laid.group);
+    applyUndo(undo.pop()!, command);
+    expect(core.buildingAt(x, y)).toMatchObject({ kind: Kind.extractor, dir: 1 });
+    for (let i = 1; i <= 4; i++) expect(core.buildingAt(x - i, y)).toBeNull();
+  });
+
+  test('a lone belt north of a busy extractor points away and leaves it alone', () => {
+    const { core, at, command, x, y } = factory();
+    core.command(Op.place, Kind.extractor, x, y, 1);
+    core.command(Op.place, Kind.belt, x + 1, y, 1);
+    const plan = planPath(Kind.belt, [{ x, y: y - 1 }], at, 1, false);
+    expect(plan).toEqual({ steps: [{ x, y: y - 1, dir: 0 }], turn: null });
+    layPath(Kind.belt, plan, at, command);
+    expect(core.buildingAt(x, y)?.dir).toBe(1);
+    expect(core.buildingAt(x, y - 1)?.dir).toBe(0);
+  });
+
+  test('a furnace at the end of a westward belt faces west', () => {
+    const { core, at, x, y } = factory();
+    core.command(Op.place, Kind.belt, x - 1, y - 3, 3);
+    expect(placeDir(Kind.furnace, { x: x - 2, y: y - 3 }, at, 1, false)).toBe(3);
+    expect(placeDir(Kind.furnace, { x: x - 2, y: y - 3 }, at, 1, true)).toBe(1);
   });
 });

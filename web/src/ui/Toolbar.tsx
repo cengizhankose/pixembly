@@ -62,7 +62,7 @@ function Variant({ kind, kinds, active, fresh }: { kind: Kind; kinds: readonly K
 
 export function Toolbar() {
   const tool = useGame((s) => s.tool);
-  const dir = useGame((s) => s.dir);
+  const dir = useGame((s) => s.facing ?? s.dir);
   const memory = useGame((s) => s.slotMemory);
   const kinds = useGame((s) => s.kinds);
   const tutorialSlot = useGame((s) => s.tutorial?.slot ?? null);

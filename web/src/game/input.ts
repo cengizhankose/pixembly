@@ -1,4 +1,4 @@
-import { Kind, MAP_W, type Kind as KindT } from '../core/ids';
+import { Kind, MAP_W, type Dir, type Kind as KindT } from '../core/ids';
 import type { Ghost, Overlay } from '../render';
 import { extendTrail, type Tile } from './belt';
 import type { PathPlan } from './flow';
@@ -43,6 +43,15 @@ const PAN_KEYS: Record<string, [number, number]> = {
 
 const NOT_TEXT: Record<string, true> = { checkbox: true, radio: true, range: true, button: true, submit: true, reset: true, color: true, file: true };
 
+/**
+ * The way the tool hint names: the ghost under the pointer (the end of a dragged line, or the one ghost). Nothing
+ * once a finger has lifted: the tile it was on holds what was just built, not what comes next.
+ */
+export function hintFacing(ghosts: readonly Ghost[], hover: Tile | null, tool: KindT | null, lifted: boolean): Dir | null {
+  if (lifted || !hover) return null;
+  return ghosts.find((g) => g.x === hover.x && g.y === hover.y && g.kind === tool)?.dir ?? null;
+}
+
 /** A field that takes typed text: shortcuts stay out of it. Checkboxes and sliders do not count. */
 function typing(t: EventTarget | null): t is HTMLElement {
   if (!(t instanceof HTMLElement)) return false;
@@ -69,6 +78,8 @@ export class Input {
   private spaceUsed = false;
   private xDown = false;
   private ghosts: Ghost[] = [];
+  /** The last pointer was a finger. */
+  private touch = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -175,10 +186,8 @@ export class Input {
 
   private updateGhosts(): void {
     this.ghosts = this.makeGhosts();
-    // The hint names the way the building under the cursor will face: the end of a dragged line, or the one ghost.
     const s = store.getState();
-    const h = s.hover;
-    const facing = (h && this.ghosts.find((g) => g.x === h.x && g.y === h.y && g.kind === s.tool)?.dir) ?? null;
+    const facing = hintFacing(this.ghosts, s.hover, s.tool, this.touch && this.mode === 'none');
     if (s.facing !== facing) store.setState({ facing });
   }
 
@@ -248,6 +257,7 @@ export class Input {
 
   private onDown = (e: PointerEvent): void => {
     this.session.gesture();
+    this.touch = e.pointerType === 'touch';
     if (this.blocked()) return;
     this.canvas.focus({ preventScroll: true });
     this.canvas.setPointerCapture(e.pointerId);
@@ -325,6 +335,7 @@ export class Input {
 
   private onMove = (e: PointerEvent): void => {
     const p = this.local(e);
+    this.touch = e.pointerType === 'touch';
     this.session.pointer = { x: e.clientX, y: e.clientY };
     const prev = this.pointers.get(e.pointerId);
     if (prev) this.pointers.set(e.pointerId, p);

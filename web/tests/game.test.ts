@@ -3,7 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { Core, type GameEvent } from '../src/core/core';
 import { DX, DY, Ev, Kind, MAP_W, Op, type Dir } from '../src/core/ids';
 import { beltPath, dragPath, extendTrail, type Tile } from '../src/game/belt';
-import { layPath, pieceAt, placeDir, planPath, type Lookup, type PathPlan } from '../src/game/flow';
+import { layPath, pieceAt, placeDir, planPath, TUNNEL_REACH, type Lookup, type PathPlan } from '../src/game/flow';
+import { hintFacing } from '../src/game/input';
 import { duration, perMinute, short } from '../src/game/format';
 import { pressSlot, SLOTS } from '../src/game/slots';
 import { Tutorial, TUTORIAL } from '../src/game/tutorial';
@@ -397,6 +398,72 @@ describe('placement follows the flow', () => {
     }
     expect(planPath(Kind.belt, [{ x: 2, y: 2 }], at, 3, false)).toEqual({ steps: [{ x: 2, y: 2, dir: 3 }], turn: null });
   });
+
+  test('a drag from a machine output to a depot beside an extractor keeps its way and leaves the extractor alone', () => {
+    for (const busy of [true, false]) {
+      const spots: Spot[] = [[1, 5, Kind.furnace, 1], [7, 5, Kind.depot, 0], [6, 4, Kind.extractor, 0]];
+      if (busy) spots.push([6, 3, Kind.belt, 0]);
+      const plan = planPath(Kind.belt, extendTrail([{ x: 2, y: 5 }], { x: 6, y: 5 }), world(spots), 0, false);
+      expect(dirs(plan)).toEqual([
+        [2, 5, 1],
+        [3, 5, 1],
+        [4, 5, 1],
+        [5, 5, 1],
+        [6, 5, 1],
+      ]);
+      expect(plan.turn).toBeNull();
+    }
+  });
+
+  test('extending a line next to a free extractor carries the line on, from its last belt or the tile it feeds', () => {
+    const at = world([[0, 5, Kind.belt, 1], [1, 5, Kind.belt, 1], [4, 4, Kind.extractor, 0]]);
+    const fromEnd = planPath(Kind.belt, extendTrail([{ x: 1, y: 5 }], { x: 4, y: 5 }), at, 0, false);
+    expect(dirs(fromEnd)).toEqual([
+      [1, 5, 1],
+      [2, 5, 1],
+      [3, 5, 1],
+      [4, 5, 1],
+    ]);
+    expect(fromEnd.turn).toBeNull();
+    expect(planPath(Kind.belt, extendTrail([{ x: 2, y: 5 }], { x: 4, y: 5 }), at, 0, false).steps.map((s) => s.dir)).toEqual([1, 1, 1]);
+  });
+
+  test('a drag from open ground that ends beside a busy extractor is not reversed', () => {
+    const at = world([[5, 5, Kind.extractor, 0], [5, 4, Kind.belt, 0]]);
+    const plan = planPath(Kind.belt, extendTrail([{ x: 1, y: 5 }], { x: 4, y: 5 }), at, 0, false);
+    expect(plan.steps.map((s) => s.dir)).toEqual([1, 1, 1, 1]);
+    expect(plan.turn).toBeNull();
+  });
+
+  test('a collector belt carries on north past extractors on one side or both, with the tool facing east', () => {
+    const line: Spot = [5, 6, Kind.belt, 0];
+    const west: Spot = [4, 5, Kind.extractor, 1];
+    const east: Spot = [6, 5, Kind.extractor, 3];
+    expect(placeDir(Kind.belt, at0, world([line, west]), 1, false)).toBe(0);
+    expect(placeDir(Kind.belt, at0, world([line, west, east]), 1, false)).toBe(0);
+    expect(planPath(Kind.belt, [at0], world([line, west, east]), 1, false).steps[0]!.dir).toBe(0);
+    // The first tile between two extractors: east and west both point into a feeder, so the first free side.
+    expect(placeDir(Kind.belt, at0, world([west, east]), 1, false)).toBe(0);
+    expect(placeDir(Kind.belt, at0, world([west, east]), 2, false)).toBe(2);
+    // A machine feeding the tile gives way to the belt as well.
+    expect(placeDir(Kind.belt, at0, world([line, [6, 5, Kind.furnace, 3]]), 3, false)).toBe(0);
+  });
+
+  test('a click on a belt already there leaves it as it is, corner and all, unless turned by hand', () => {
+    const at = world([[5, 5, Kind.belt, 0], [4, 5, Kind.belt, 1]]);
+    expect(planPath(Kind.belt, [at0], at, 1, false)).toEqual({ steps: [{ ...at0, dir: 0 }], turn: null });
+    expect(planPath(Kind.belt, [at0], at, 2, true).steps[0]!.dir).toBe(2);
+  });
+
+  test('the tool hint names the ghost under the pointer, and nothing once a finger has lifted', () => {
+    const ghosts = [
+      { kind: Kind.belt, x: 5, y: 5, dir: 3 as Dir, ok: true },
+      { kind: Kind.extractor, x: 6, y: 5, dir: 3 as Dir, ok: true },
+    ];
+    expect(hintFacing(ghosts, at0, Kind.belt, false)).toBe(3);
+    expect(hintFacing(ghosts, at0, Kind.belt, true)).toBeNull();
+    expect(hintFacing(ghosts, { x: 6, y: 5 }, Kind.belt, false)).toBeNull();
+  });
 });
 
 describe('placement on the real core', () => {
@@ -451,5 +518,60 @@ describe('placement on the real core', () => {
     core.command(Op.place, Kind.belt, x - 1, y - 3, 3);
     expect(placeDir(Kind.furnace, { x: x - 2, y: y - 3 }, at, 1, false)).toBe(3);
     expect(placeDir(Kind.furnace, { x: x - 2, y: y - 3 }, at, 1, true)).toBe(1);
+  });
+
+  test('a click on a belt beside a free extractor turns only the extractor: one undo step, no error', () => {
+    const { core, at, command, x, y } = factory();
+    core.command(Op.place, Kind.extractor, x, y, 1);
+    core.command(Op.place, Kind.belt, x, y - 1, 0);
+    const plan = planPath(Kind.belt, [{ x, y: y - 1 }], at, 1, false);
+    expect(plan.turn).toEqual({ x, y, from: 1, to: 0 });
+    const laid = layPath(Kind.belt, plan, at, command);
+    expect(laid).toEqual({ group: [{ t: 'rotate', x, y, from: 1, to: 0 }], touched: 0, error: 0 });
+    expect(core.buildingAt(x, y)?.dir).toBe(0);
+    const undo = new UndoStack();
+    undo.push(laid.group);
+    expect(undo.size).toBe(1);
+    applyUndo(undo.pop()!, command);
+    expect(core.buildingAt(x, y)?.dir).toBe(1);
+    expect(core.buildingAt(x, y - 1)).toMatchObject({ kind: Kind.belt, dir: 0 });
+  });
+
+  /**
+   * The same factory with every building kind open: the economy's unlock mask (`Economy.write` in
+   * core/economy/save.blood: 36 bytes after its magic) patched in a save, and the FNV-1a checksum redone.
+   */
+  function unlockAll(core: Core): Core {
+    const b = core.save();
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    let eco = 0;
+    while (v.getUint32(eco, true) !== 0x4345_5850) eco++;
+    v.setUint32(eco + 36, 0x1_fffe, true);
+    let h = 0xcbf2_9ce4_8422_2325n;
+    for (let i = 0; i < b.length - 8; i++) h = ((h ^ BigInt(b[i]!)) * 0x100_0000_01b3n) & 0xffff_ffff_ffff_ffffn;
+    v.setBigUint64(b.length - 8, h, true);
+    return Core.load(module, b);
+  }
+
+  test('a tunnel faces on from an unpaired entrance within reach and becomes its exit', () => {
+    const f = factory();
+    const { x, y } = f;
+    const core = unlockAll(f.core);
+    const at: Lookup = (tx, ty) => pieceAt(core, tx, ty);
+    expect(core.hud().unlocked & (1 << Kind.tunnel)).toBeTruthy();
+    const span = TUNNEL_REACH + 2;
+    let ty = y - 3;
+    while ([...Array(span).keys()].some((i) => core.check(Kind.tunnel, x + i, ty, 1) !== 0)) if (--ty < y - 30) throw new Error('no free row for tunnels');
+    core.command(Op.place, Kind.tunnel, x, ty, 1);
+    expect(pieceAt(core, x, ty)).toEqual({ kind: Kind.tunnel, dir: 1, shape: 0 });
+    expect(placeDir(Kind.tunnel, { x: x + 3, y: ty }, at, 0, false)).toBe(1);
+    expect(placeDir(Kind.tunnel, { x: x + TUNNEL_REACH, y: ty }, at, 0, false)).toBe(1);
+    expect(placeDir(Kind.tunnel, { x: x + TUNNEL_REACH + 1, y: ty }, at, 0, false)).toBe(0);
+    expect(placeDir(Kind.tunnel, { x: x + 3, y: ty }, at, 0, true)).toBe(0);
+    core.command(Op.place, Kind.tunnel, x + 3, ty, 1);
+    expect(pieceAt(core, x + 3, ty)).toEqual({ kind: Kind.tunnel, dir: 1, shape: 1 });
+    // The exit feeds the tile after it; its entrance is paired now, so a tunnel in between follows nothing.
+    expect(placeDir(Kind.belt, { x: x + 4, y: ty }, at, 0, false)).toBe(1);
+    expect(placeDir(Kind.tunnel, { x: x + 2, y: ty }, at, 0, false)).toBe(0);
   });
 });

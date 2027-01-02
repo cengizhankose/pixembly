@@ -1,4 +1,7 @@
-import type { Dir, Kind } from '../core/ids';
+import { NONE, Op, type Dir, type Kind } from '../core/ids';
+
+/** A core command: `>= 0` on success. `quiet` keeps a failure off the screen. */
+export type Command = (op: Op, a: number, b: number, c: number, d: number, quiet?: boolean) => number;
 
 export type UndoAction =
   | { t: 'place'; kind: Kind; x: number; y: number; dir: Dir; filter?: number }
@@ -14,6 +17,21 @@ export function inverse(a: UndoAction): UndoAction {
       return { t: 'place', kind: a.kind, x: a.x, y: a.y, dir: a.dir, filter: a.filter };
     case 'rotate':
       return { t: 'rotate', x: a.x, y: a.y, from: a.to, to: a.from };
+  }
+}
+
+/** Carries out `actions` as popped from an `UndoStack`. */
+export function applyUndo(actions: readonly UndoAction[], command: Command): void {
+  for (const a of actions) {
+    if (a.t === 'place') {
+      if (command(Op.place, a.kind, a.x, a.y, a.dir) >= 0 && a.filter !== undefined && a.filter >= 0 && a.filter !== NONE) {
+        command(Op.configure, a.x, a.y, a.filter, 0, true);
+      }
+    } else if (a.t === 'remove') {
+      command(Op.remove, a.x, a.y, 0, 0);
+    } else {
+      command(Op.rotate, a.x, a.y, a.to, 0);
+    }
   }
 }
 

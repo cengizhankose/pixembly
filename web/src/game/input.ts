@@ -1,6 +1,7 @@
-import { MAP_W, type Kind as KindT } from '../core/ids';
+import { Kind, MAP_W, type Dir, type Kind as KindT } from '../core/ids';
 import type { Ghost, Overlay } from '../render';
-import { beltPath, extendTrail, type Tile } from './belt';
+import { extendTrail, type Tile } from './belt';
+import type { PathPlan } from './flow';
 import type { Session } from './session';
 import { sizeOf } from './slots';
 import { DRAWERS, store } from './store';
@@ -42,6 +43,15 @@ const PAN_KEYS: Record<string, [number, number]> = {
 
 const NOT_TEXT: Record<string, true> = { checkbox: true, radio: true, range: true, button: true, submit: true, reset: true, color: true, file: true };
 
+/**
+ * The way the tool hint names: the ghost under the pointer (the end of a dragged line, or the one ghost). Nothing
+ * once a finger has lifted: the tile it was on holds what was just built, not what comes next.
+ */
+export function hintFacing(ghosts: readonly Ghost[], hover: Tile | null, tool: KindT | null, lifted: boolean): Dir | null {
+  if (lifted || !hover) return null;
+  return ghosts.find((g) => g.x === hover.x && g.y === hover.y && g.kind === tool)?.dir ?? null;
+}
+
 /** A field that takes typed text: shortcuts stay out of it. Checkboxes and sliders do not count. */
 function typing(t: EventTarget | null): t is HTMLElement {
   if (!(t instanceof HTMLElement)) return false;
@@ -68,6 +78,8 @@ export class Input {
   private spaceUsed = false;
   private xDown = false;
   private ghosts: Ghost[] = [];
+  /** The last pointer was a finger. */
+  private touch = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -173,26 +185,34 @@ export class Input {
   }
 
   private updateGhosts(): void {
+    this.ghosts = this.makeGhosts();
+    const s = store.getState();
+    const facing = hintFacing(this.ghosts, s.hover, s.tool, this.touch && this.mode === 'none');
+    if (s.facing !== facing) store.setState({ facing });
+  }
+
+  private makeGhosts(): Ghost[] {
     const s = store.getState();
     const tool = s.tool;
-    if (tool === null || this.session.visiting) {
-      this.ghosts = [];
-      return;
-    }
-    if (this.mode === 'path' && this.trail.length > 0) {
-      this.ghosts = beltPath(this.trail, s.dir).map((p) => {
-        const there = this.session.buildingAt(p.x, p.y);
-        const ok = there ? there.kind === tool : this.session.check(tool, p.x, p.y, p.dir);
-        return { kind: tool, x: p.x, y: p.y, dir: p.dir, ok };
-      });
-      return;
-    }
-    if (!s.hover || this.mode === 'pan' || this.mode === 'pinch') {
-      this.ghosts = [];
-      return;
-    }
+    if (tool === null || this.session.visiting) return [];
+    if (this.mode === 'path' && this.trail.length > 0) return this.pathGhosts(tool, this.session.planPath(tool, this.trail));
+    if (!s.hover || this.mode === 'pan' || this.mode === 'pinch') return [];
+    if (this.session.isPathTool()) return this.pathGhosts(tool, this.session.planPath(tool, [s.hover]));
     const a = this.anchor(tool, s.hover);
-    this.ghosts = [{ kind: tool, x: a.x, y: a.y, dir: s.dir, ok: this.session.check(tool, a.x, a.y, s.dir) }];
+    const dir = this.session.placeDir(tool, a.x, a.y);
+    return [{ kind: tool, x: a.x, y: a.y, dir, ok: this.session.check(tool, a.x, a.y, dir) }];
+  }
+
+  /** The belts of `plan`, and the extractor it turns as it will face. */
+  private pathGhosts(tool: KindT, plan: PathPlan): Ghost[] {
+    const ghosts: Ghost[] = plan.steps.map((p) => {
+      const there = this.session.buildingAt(p.x, p.y);
+      const ok = there ? there.kind === tool : this.session.check(tool, p.x, p.y, p.dir);
+      return { kind: tool, x: p.x, y: p.y, dir: p.dir, ok };
+    });
+    const t = plan.turn;
+    if (t && ghosts[0]?.ok) ghosts.push({ kind: Kind.extractor, x: t.x, y: t.y, dir: t.to, ok: true });
+    return ghosts;
   }
 
   private pan(dx: number, dy: number): void {
@@ -206,8 +226,10 @@ export class Input {
   private placeAt(t: Tile): void {
     const s = store.getState();
     if (s.tool === null) return;
+    // A touch tap with a belt tool lays a one-tile path, so it can turn the extractor beside it.
+    if (this.session.isPathTool()) return this.session.placePath(s.tool, this.session.planPath(s.tool, [t]));
     const a = this.anchor(s.tool, t);
-    this.session.place(s.tool, a.x, a.y, s.dir, this.group, this.mode === 'paint' && this.lastTile !== null);
+    this.session.place(s.tool, a.x, a.y, this.session.placeDir(s.tool, a.x, a.y), this.group, this.mode === 'paint' && this.lastTile !== null);
   }
 
   private finishGroup(): void {
@@ -235,6 +257,7 @@ export class Input {
 
   private onDown = (e: PointerEvent): void => {
     this.session.gesture();
+    this.touch = e.pointerType === 'touch';
     if (this.blocked()) return;
     this.canvas.focus({ preventScroll: true });
     this.canvas.setPointerCapture(e.pointerId);
@@ -312,6 +335,7 @@ export class Input {
 
   private onMove = (e: PointerEvent): void => {
     const p = this.local(e);
+    this.touch = e.pointerType === 'touch';
     this.session.pointer = { x: e.clientX, y: e.clientY };
     const prev = this.pointers.get(e.pointerId);
     if (prev) this.pointers.set(e.pointerId, p);
@@ -391,7 +415,7 @@ export class Input {
     const s = store.getState();
     switch (this.mode) {
       case 'path':
-        if (s.tool !== null && this.trail.length > 0) this.session.placePath(s.tool, beltPath(this.trail, s.dir));
+        if (s.tool !== null && this.trail.length > 0) this.session.placePath(s.tool, this.session.planPath(s.tool, this.trail));
         this.trail = [];
         break;
       case 'select':
@@ -429,7 +453,7 @@ export class Input {
   private onLeave = (e: PointerEvent): void => {
     if (e.pointerType === 'mouse' && this.mode === 'none') {
       this.session.hover(null);
-      this.ghosts = [];
+      this.updateGhosts();
     }
   };
 
